@@ -114,6 +114,10 @@
       <h2>Call quality</h2>
       <p>Measured on this device, live</p>
     </div>
+    <div id="s-quality" class="quality" data-q="unknown" title="Good, medium or poor, from loss, round trip and jitter">
+      <span class="q-dot" aria-hidden="true"></span>
+      <span id="s-quality-label">Measuring</span>
+    </div>
     <button id="stats-close" class="icon-btn" type="button" aria-label="Close stats">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>
     </button>
@@ -138,7 +142,17 @@
     <div class="stat">
       <span>Packet loss</span>
       <b id="s-loss">—</b>
-      <i>percent</i>
+      <i>last 10 s</i>
+    </div>
+    <div class="stat">
+      <span>Sending</span>
+      <b id="s-out">—</b>
+      <i>kbps outgoing</i>
+    </div>
+    <div class="stat">
+      <span>Path</span>
+      <b id="s-path">—</b>
+      <i id="s-path-note">direct or relayed</i>
     </div>
     <div class="stat wide">
       <div>
@@ -153,6 +167,11 @@
     <h3>Per person</h3>
     <ul id="peer-stat-list" class="peer-list"></ul>
     <p id="peer-stats-empty" class="peer-empty">Waiting for someone to join.</p>
+  </div>
+
+  <div class="stats-foot">
+    <button id="csv-btn" class="ghost-btn" type="button">Export CSV</button>
+    <span id="csv-note" class="csv-note">One row per person per second</span>
   </div>
 
   <p class="stats-foot">WebRTC getStats() · refreshed every second</p>

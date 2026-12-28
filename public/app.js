@@ -54,6 +54,8 @@ const S = {
   wsRetries: 0,
   reconnectTimer: null,
   reconnecting: false,
+  samples: [],             // one row per person per second, for the CSV export
+  hist: new Map(),         // id -> recent counters, for the 10 s loss window
 };
 
 /* ---------- helpers ---------- */
@@ -142,6 +144,8 @@ async function startCall(name, room) {
   S.leaving = false;
   S.session++;
   S.wsRetries = 0;
+  S.samples = [];
+  S.hist.clear();
   if (S.reconnectTimer) { clearTimeout(S.reconnectTimer); S.reconnectTimer = null; }
   setReconnecting(false);
 
@@ -721,29 +725,48 @@ function fmt(n, digits) {
   return digits === 0 ? String(Math.round(n)) : n.toFixed(digits);
 }
 
+/* Live quality. Everything here comes from RTCPeerConnection.getStats():
+   the selected candidate pair tells us whether the audio is direct or going
+   through the relay, and whether it rides UDP or TCP. Loss is measured over a
+   ten-second window, so one bad second does not mark the whole call. */
+const LOSS_WINDOW_MS = 10000;
+
+function qualityOf(loss, rtt, jitter) {
+  if (loss > 5 || rtt > 400 || jitter > 60) return 'poor';
+  if (loss > 1.5 || rtt > 200 || jitter > 30) return 'medium';
+  return 'good';
+}
+
 async function collectStats() {
   if (!S.peers.size) { renderPeerStats(); return; }
   const now = performance.now();
   const rows = [];
-  let totalKbps = 0, totalLost = 0, totalRecv = 0, maxJitter = 0, maxRtt = 0, codec = '';
+  let inKbps = 0, outKbps = 0, maxJitter = 0, maxRtt = 0, codec = '', path = '', proto = '';
+  let winLost = 0, winRecv = 0;
 
   for (const peer of S.peers.values()) {
     if (peer.pc.connectionState !== 'connected' && peer.pc.connectionState !== 'completed') continue;
     let report;
     try { report = await peer.pc.getStats(); } catch { continue; }
 
-    let inBytes = 0, inLost = 0, inRecv = 0, jitter = 0, rtt = 0, mime = '';
+    let inBytes = 0, outBytes = 0, lost = 0, recv = 0, jitter = 0, rtt = 0, mime = '';
+    let pair = null;
     report.forEach((r) => {
       if (r.type === 'inbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) {
         inBytes += r.bytesReceived || 0;
-        inLost += r.packetsLost || 0;
-        inRecv += r.packetsReceived || 0;
+        lost += r.packetsLost || 0;
+        recv += r.packetsReceived || 0;
         jitter = Math.max(jitter, (r.jitter || 0) * 1000);
         if (r.codecId) {
           const c = report.get(r.codecId);
           if (c && c.mimeType) mime = c.mimeType.split('/')[1];
         }
       }
+      if (r.type === 'outbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) {
+        outBytes += r.bytesSent || 0;
+      }
+      if (r.type === 'transport' && r.selectedCandidatePairId) pair = report.get(r.selectedCandidatePairId) || pair;
+      if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair = r;
       if (r.type === 'candidate-pair' && r.state === 'succeeded' && r.currentRoundTripTime != null) {
         rtt = Math.max(rtt, r.currentRoundTripTime * 1000);
       }
@@ -752,33 +775,110 @@ async function collectStats() {
       }
     });
 
-    const prev = S.lastBytes.get(peer.id);
+    // Direct or relayed, UDP or TCP: read it off the pair that actually carries
+    // the audio, not off the list of servers we were given.
+    let peerPath = '', peerProto = '';
+    if (pair) {
+      const local = report.get(pair.localCandidateId);
+      const remote = report.get(pair.remoteCandidateId);
+      const types = [local && local.candidateType, remote && remote.candidateType];
+      peerPath = types.includes('relay') ? 'relay' : 'direct';
+      peerProto = (pair.protocol || (local && local.protocol) || (remote && remote.protocol) || '').toLowerCase();
+      if (pair.currentRoundTripTime != null) rtt = Math.max(rtt, pair.currentRoundTripTime * 1000);
+    }
+
+    const hist = S.hist.get(peer.id) || [];
+    hist.push({ ts: now, inBytes, outBytes, lost, recv });
+    while (hist.length > 2 && now - hist[0].ts > LOSS_WINDOW_MS) hist.shift();
+    S.hist.set(peer.id, hist);
+
+    const first = hist[0], prev = hist[hist.length - 2];
     const dt = prev ? (now - prev.ts) / 1000 : 0;
-    const kbps = prev && dt > 0 ? Math.max(0, ((inBytes - prev.bytes) * 8) / 1000 / dt) : 0;
-    S.lastBytes.set(peer.id, { bytes: inBytes, ts: now });
+    const peerIn = prev && dt > 0 ? Math.max(0, ((inBytes - prev.inBytes) * 8) / 1000 / dt) : 0;
+    const peerOut = prev && dt > 0 ? Math.max(0, ((outBytes - prev.outBytes) * 8) / 1000 / dt) : 0;
 
-    const lossPct = inRecv + inLost > 0 ? (inLost / (inRecv + inLost)) * 100 : 0;
-    rows.push({ id: peer.id, name: peer.name, kbps, rtt, jitter, loss: lossPct, codec: mime || 'opus' });
+    const spanLost = Math.max(0, lost - first.lost);
+    const spanRecv = Math.max(0, recv - first.recv);
+    const peerLoss = spanLost + spanRecv > 0 ? (spanLost / (spanLost + spanRecv)) * 100 : 0;
 
-    totalKbps += kbps;
-    totalLost += inLost;
-    totalRecv += inRecv;
+    rows.push({ id: peer.id, name: peer.name, inKbps: peerIn, outKbps: peerOut, rtt, jitter, loss: peerLoss, codec: mime || 'opus', path: peerPath, proto: peerProto });
+
+    inKbps += peerIn;
+    outKbps += peerOut;
+    winLost += spanLost;
+    winRecv += spanRecv;
     maxJitter = Math.max(maxJitter, jitter);
     maxRtt = Math.max(maxRtt, rtt);
     if (mime) codec = mime;
+    if (peerPath) { path = path && path !== peerPath ? 'mixed' : peerPath; }
+    if (peerProto) { proto = proto && proto !== peerProto ? 'mixed' : peerProto; }
   }
 
-  const loss = totalRecv + totalLost > 0 ? (totalLost / (totalRecv + totalLost)) * 100 : 0;
+  const loss = winLost + winRecv > 0 ? (winLost / (winLost + winRecv)) * 100 : 0;
 
-  $('s-bitrate').textContent = rows.length ? fmt(totalKbps, totalKbps < 10 ? 1 : 0) : '—';
+  $('s-bitrate').textContent = rows.length ? fmt(inKbps, inKbps < 10 ? 1 : 0) : '—';
+  $('s-out').textContent = rows.length ? fmt(outKbps, outKbps < 10 ? 1 : 0) : '—';
   $('s-rtt').textContent = rows.length ? fmt(maxRtt, 1) : '—';
   $('s-jitter').textContent = rows.length ? fmt(maxJitter, 1) : '—';
   $('s-loss').textContent = rows.length ? fmt(loss, 1) : '—';
+  $('s-path').textContent = rows.length && path ? (path === 'mixed' ? 'Mixed' : path === 'relay' ? 'Relayed' : 'Direct') : '—';
+  $('s-path-note').textContent = rows.length && proto ? (proto === 'mixed' ? 'udp and tcp' : proto) : 'direct or relayed';
   $('s-codec').textContent = rows.length ? codec.charAt(0).toUpperCase() + codec.slice(1) : '—';
   $('s-codec-note').textContent = rows.length ? '48 kHz mono' : 'audio';
 
+  const q = rows.length ? qualityOf(loss, maxRtt, maxJitter) : 'unknown';
+  const box = $('s-quality');
+  box.dataset.q = q;
+  $('s-quality-label').textContent = q === 'unknown' ? 'Measuring' : q === 'good' ? 'Good' : q === 'medium' ? 'Medium' : 'Poor';
+
+  // One row per person per second: the measurement session, ready for a CSV.
+  const t = Date.now();
+  for (const r of rows) {
+    S.samples.push({
+      t,
+      peer: r.name,
+      inKbps: +r.inKbps.toFixed(1),
+      outKbps: +r.outKbps.toFixed(1),
+      rtt: +r.rtt.toFixed(1),
+      jitter: +r.jitter.toFixed(1),
+      loss: +r.loss.toFixed(2),
+      path: r.path,
+      proto: r.proto,
+      codec: r.codec,
+    });
+  }
+  if (S.samples.length > 40000) S.samples.splice(0, S.samples.length - 40000);
+
   renderPeerStats(rows);
 }
+
+/* The CSV is built in the page, so the measurements never leave the browser. */
+function exportCsv() {
+  if (!S.samples.length) { $('csv-note').textContent = 'Nothing measured yet.'; return; }
+  const head = ['time_iso', 'elapsed_s', 'peer', 'in_kbps', 'out_kbps', 'rtt_ms', 'jitter_ms', 'loss_pct_10s', 'path', 'transport', 'codec'];
+  const t0 = S.samples[0].t;
+  const lines = [head.join(',')];
+  for (const r of S.samples) {
+    lines.push([
+      new Date(r.t).toISOString(),
+      ((r.t - t0) / 1000).toFixed(0),
+      '"' + String(r.peer).replace(/"/g, '""') + '"',
+      r.inKbps, r.outKbps, r.rtt, r.jitter, r.loss,
+      r.path || '', r.proto || '', r.codec || '',
+    ].join(','));
+  }
+  const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'atlas-' + (S.room || 'call') + '-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  $('csv-note').textContent = S.samples.length + ' rows exported';
+}
+$('csv-btn').addEventListener('click', exportCsv);
 
 function renderPeerStats(rows) {
   const list = $('peer-stat-list');
@@ -809,7 +909,9 @@ function renderPeerStats(rows) {
       '<span class="p-name"><span class="swatch" style="--h:' + hueFor(peer.id) + '"></span>' + esc(peer.name) + '</span>' +
       '<span class="p-bit">' + (r ? fmt(r.kbps, r.kbps < 10 ? 1 : 0) + ' kbps' : '—') + '</span>' +
       '<span class="p-detail">' +
-        (r ? 'RTT ' + fmt(r.rtt, 1) + ' ms · jitter ' + fmt(r.jitter, 1) + ' ms · loss ' + fmt(r.loss, 1) + '% · ' + r.codec
+        (r ? '↑ ' + fmt(r.outKbps, r.outKbps < 10 ? 1 : 0) + ' kbps · RTT ' + fmt(r.rtt, 1) + ' ms · jitter ' + fmt(r.jitter, 1) +
+             ' ms · loss ' + fmt(r.loss, 1) + '% · ' + r.codec +
+             (r.path ? ' · ' + (r.path === 'relay' ? 'relayed' : 'direct') + (r.proto ? ' ' + r.proto : '') : '')
            : 'connecting…') +
       '</span>';
     list.appendChild(li);

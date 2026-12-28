@@ -765,9 +765,38 @@ body.stats-open .stage { padding-right: 410px; }
   margin: auto 0 0;
   padding-top: 12px;
   border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-size: 10.5px;
   color: var(--muted-2);
 }
+.csv-note { font-size: 10.5px; color: var(--muted-2); }
+
+/* Good, medium or poor, from loss, round trip and jitter. */
+.quality {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  letter-spacing: .02em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.quality .q-dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--muted-2);
+}
+.quality[data-q="good"] { color: #a9e8cd; border-color: rgba(90, 210, 164, .32); }
+.quality[data-q="good"] .q-dot { background: var(--good); box-shadow: 0 0 8px rgba(90, 210, 164, .8); }
+.quality[data-q="medium"] { color: #f4d3a2; border-color: rgba(242, 179, 92, .32); }
+.quality[data-q="medium"] .q-dot { background: var(--warn); box-shadow: 0 0 8px rgba(242, 179, 92, .75); }
+.quality[data-q="poor"] { color: #f3b3b0; border-color: rgba(226, 114, 110, .34); }
+.quality[data-q="poor"] .q-dot { background: #e2726e; box-shadow: 0 0 8px rgba(226, 114, 110, .8); }
 
 /* ============ PHONE ============ */
 @media (max-width: 880px) {
