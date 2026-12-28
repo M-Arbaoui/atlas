@@ -44,6 +44,10 @@ const S = {
   statsOpen: false,
   leaving: false,
   retries: 0,
+  session: 0,          // bumped on every join and leave: stale timers and sockets check it
+  wsRetries: 0,
+  reconnectTimer: null,
+  reconnecting: false,
 };
 
 /* ---------- helpers ---------- */
@@ -125,6 +129,10 @@ async function startCall(name, room) {
   S.name = name;
   S.room = room;
   S.leaving = false;
+  S.session++;
+  S.wsRetries = 0;
+  if (S.reconnectTimer) { clearTimeout(S.reconnectTimer); S.reconnectTimer = null; }
+  setReconnecting(false);
 
   // The microphone is optional: if it is denied or missing, join anyway and
   // listen. The mic button then offers to switch the microphone on.
@@ -144,9 +152,10 @@ async function startCall(name, room) {
   await connectSocket();
 }
 
-function connectSocket() {
+function connectSocket(isReconnect) {
   return new Promise((resolve, reject) => {
     let settled = false;
+    const gen = S.session;
     const ws = new WebSocket(SIGNAL_URL);
     S.ws = ws;
     const failTimer = setTimeout(() => {
@@ -158,20 +167,29 @@ function connectSocket() {
     };
 
     ws.onmessage = (ev) => {
+      if (S.ws !== ws) return;                 // a socket this call has already replaced
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
 
       if (msg.type === 'joined') {
         clearTimeout(failTimer);
+        if (gen !== S.session) return;
         S.selfId = msg.selfId;
         S.retries = 0;
-        enterCall();
+        S.wsRetries = 0;
+        if (S.reconnectTimer) { clearTimeout(S.reconnectTimer); S.reconnectTimer = null; }
+        // A rejoin after a drop: the old peer connections died with the socket.
+        const back = !!isReconnect || S.reconnecting || !$('call-screen').hidden;
+        if (back) resetPeersForRejoin();
+        setReconnecting(false);
+        enterCall(back);
         // The newcomer offers to everyone already in the room: no glare.
         for (const p of msg.peers) {
           const peer = createPeer(p.id, p.name);
           peer.muted = !!p.muted;
           offerTo(peer);
         }
+        if (S.muted) send({ type: 'state', muted: true });
         renderTiles();
         if (!settled) { settled = true; resolve(); }
       } else if (msg.type === 'peer-joined') {
@@ -186,6 +204,7 @@ function connectSocket() {
         dropPeer(msg.id);
       } else if (msg.type === 'error') {
         clearTimeout(failTimer);
+        if (gen !== S.session) return;
         if (!settled) { settled = true; reject(new Error(msg.message || 'Could not join.')); }
         else { showToast(msg.message); leave(); }
       }
@@ -193,18 +212,64 @@ function connectSocket() {
 
     ws.onclose = () => {
       clearTimeout(failTimer);
+      if (S.ws !== ws) return;                  // superseded by the socket that replaced it
+      if (gen !== S.session) return;            // a socket from a call he already left
       if (!settled) { settled = true; reject(new Error('The signalling server is unreachable.')); return; }
       if (S.leaving) return;
-      if (S.retries < 3) {
-        S.retries++;
-        setTimeout(() => { if (!S.leaving) connectSocket().catch(() => {}); }, 900 * S.retries);
-      } else {
-        showToast('Connection lost.');
-        leave();
-      }
+      scheduleReconnect();
     };
   });
 }
+
+/* ---------- staying in the call through a network drop ---------- */
+
+function setReconnecting(on) {
+  S.reconnecting = !!on;
+  const banner = $('net-banner');
+  if (banner) banner.hidden = !on;
+  if (on) $('live-dot').dataset.state = 'reconnecting';
+}
+
+/* Backoff that never gives up: a dropped network keeps him in the room, with
+   the call screen up, until it comes back. Leaving is the only way out. */
+function scheduleReconnect() {
+  if (S.leaving || !S.room) return;
+  if (S.reconnectTimer) return;
+  if (S.ws && S.ws.readyState === WebSocket.OPEN) return;
+  setReconnecting(true);
+  S.wsRetries = (S.wsRetries || 0) + 1;
+  const delay = Math.min(8000, Math.round(600 * Math.pow(1.8, Math.min(S.wsRetries - 1, 6))));
+  const gen = S.session;
+  S.reconnectTimer = setTimeout(() => {
+    S.reconnectTimer = null;
+    if (gen !== S.session || S.leaving) return;
+    if (!navigator.onLine) { scheduleReconnect(); return; }  // the online event retries sooner
+    connectSocket(true).catch(() => { if (gen === S.session && !S.leaving) scheduleReconnect(); });
+  }, delay);
+}
+
+function retryNow() {
+  if (S.leaving || !S.room || $('call-screen').hidden) return;
+  if (S.ws && (S.ws.readyState === WebSocket.OPEN || S.ws.readyState === WebSocket.CONNECTING)) return;
+  if (S.reconnectTimer) { clearTimeout(S.reconnectTimer); S.reconnectTimer = null; }
+  const gen = S.session;
+  connectSocket(true).catch(() => { if (gen === S.session && !S.leaving) scheduleReconnect(); });
+}
+
+/* The peer connections belonged to the dead socket, so a rejoin rebuilds them.
+   The microphone, the tiles of the others and the call timer stay put. */
+function resetPeersForRejoin() {
+  for (const id of [...S.peers.keys()]) dropPeer(id);
+}
+
+window.addEventListener('offline', () => {
+  if (!S.leaving && S.room && !$('call-screen').hidden) setReconnecting(true);
+});
+window.addEventListener('online', () => {
+  if (S.leaving || !S.room) return;
+  if (S.ws && S.ws.readyState === WebSocket.OPEN) { setReconnecting(false); return; }
+  retryNow();
+});
 
 /* ---------- peers ---------- */
 
@@ -637,7 +702,7 @@ function renderPeerStats(rows) {
 
 /* ---------- call lifecycle ---------- */
 
-function enterCall() {
+function enterCall(keepTimer) {
   $('join-screen').hidden = true;
   $('call-screen').hidden = false;
   $('room-label').textContent = S.room;
@@ -648,7 +713,7 @@ function enterCall() {
   renderPeerStats();
   updateMicUi();
 
-  S.startedAt = Date.now();
+  if (!keepTimer || !S.startedAt) S.startedAt = Date.now();
   clearInterval(S.timerId);
   S.timerId = setInterval(() => {
     const s = Math.floor((Date.now() - S.startedAt) / 1000);
@@ -656,7 +721,7 @@ function enterCall() {
     const ss = String(s % 60).padStart(2, '0');
     $('call-timer').textContent = mm + ':' + ss;
     const anyConnected = [...S.peers.values()].some((p) => p.pc.connectionState === 'connected');
-    $('live-dot').dataset.state = anyConnected ? 'live' : 'connecting';
+    $('live-dot').dataset.state = S.reconnecting ? 'reconnecting' : (anyConnected ? 'live' : 'connecting');
   }, 1000);
 
   clearInterval(S.statsId);
@@ -715,8 +780,14 @@ function teardown(backToJoin) {
 
 function leave() {
   S.leaving = true;
+  S.session++;                       // nothing from this call may come back
+  S.room = null;
+  S.name = null;
+  if (S.reconnectTimer) { clearTimeout(S.reconnectTimer); S.reconnectTimer = null; }
+  S.wsRetries = 0;
   send({ type: 'bye' });
   teardown(true);
+  setReconnecting(false);
   S.leaving = false;
 }
 

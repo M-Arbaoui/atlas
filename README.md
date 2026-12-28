@@ -34,8 +34,13 @@ browser A ──┐                        ┌── browser B
   the room and offers to each of them, so there is never an offer/offer glare.
 - `public/app.js` holds one `RTCPeerConnection` per remote participant. Media is
   captured once and the same track is added to every connection.
-- STUN: Google's public servers. No TURN is configured, so symmetric NAT and some
-  carrier-grade NAT paths will fail to connect (see "Limits").
+- STUN: Google's public servers. TURN is optional and set on the host, not in the
+  code: `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` are served to the browser by
+  `/ice.json`, so a relay can be added or swapped without a code change.
+- Resilience: a dropped network keeps the call on screen with a "reconnecting" strip.
+  The signalling socket retries with backoff and rejoins the same room by itself, and
+  the audio connections rebuild once it is back. Leave is final: it closes the socket
+  and cancels every pending retry.
 - Audio only: Opus at ~24 kbps per stream, with echo cancellation and noise
   suppression enabled on capture.
 
@@ -44,7 +49,9 @@ browser A ──┐                        ┌── browser B
 - Mesh means each phone sends one stream per other participant: 4 people = 3 upstream
   streams each. Fine for voice, wrong for video or for more than 4 people (that needs
   an SFU such as Jitsi or mediasoup).
-- No TURN: on symmetric NAT / 4G CGNAT a call can fail to establish.
+- TURN: a relay is needed on symmetric NAT / 4G CGNAT. The public relay this build
+  points at is a volunteer service with shared credentials and no guarantee, so a call
+  through it can be slow or fail if the relay is down. Self-host coturn for real use.
 - A room code is not authentication. Anyone with the code can join while the room
   exists; there is no rate limiting yet.
 - No recording, no persistence: nothing is stored, and the room disappears when the
@@ -62,4 +69,4 @@ If you host the page somewhere static instead, set `window.ATLAS_SIGNAL_URL` bef
 ## Next
 
 - Wrap the same `public/` folder as an Android APK (Capacitor) and build it in CI.
-- Optional TURN (coturn) for 4G-to-4G calls.
+- Self-hosted coturn with time-limited credentials, replacing the public relay.

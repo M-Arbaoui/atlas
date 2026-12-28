@@ -292,6 +292,35 @@ body {
   box-shadow: 0 0 10px rgba(90, 210, 164, .9);
 }
 .live-dot[data-state="connecting"] { background: var(--warn); box-shadow: 0 0 10px rgba(242, 179, 92, .9); }
+.live-dot[data-state="reconnecting"] { background: var(--warn); box-shadow: 0 0 10px rgba(242, 179, 92, .9); animation: netPulse 1.6s ease-in-out infinite; }
+
+/* A dropped network keeps the call on screen: one quiet strip says so. */
+.net-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  margin: 0 22px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(242, 179, 92, .28);
+  background: rgba(242, 179, 92, .08);
+  color: #f4d3a2;
+  font-size: 12.5px;
+  letter-spacing: .01em;
+}
+.net-banner[hidden] { display: none; }
+.net-pulse {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 9px rgba(242, 179, 92, .85);
+  animation: netPulse 1.6s ease-in-out infinite;
+}
+@keyframes netPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.82); }
+}
 .copy-btn {
   background: rgba(255, 255, 255, .06);
   border: none;
