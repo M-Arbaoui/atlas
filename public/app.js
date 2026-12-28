@@ -438,6 +438,15 @@ async function onSignal(from, data) {
     peer = createPeer(from, data.name);
     renderTiles();
   }
+  // One message at a time per peer: an offer, an answer and a rollback must not
+  // interleave, or the connection is left half-negotiated.
+  peer.chain = (peer.chain || Promise.resolve())
+    .then(() => processSignal(peer, from, data))
+    .catch((e) => console.warn('signal handling', e));
+  return peer.chain;
+}
+
+async function processSignal(peer, from, data) {
   try {
     if (data.sdp) {
       const desc = data.sdp;
