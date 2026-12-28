@@ -76,6 +76,7 @@ $('room-input').addEventListener('input', (e) => {
 
 $('join-form').addEventListener('submit', async (e) => {
   e.preventDefault();
+  ensureAudioCtx(); // created inside the click, so mobile browsers allow it to run
   const name = $('name-input').value.trim();
   const room = fmtRoom($('room-input').value);
   const err = $('join-error');
@@ -245,6 +246,13 @@ function dropPeer(id) {
   const peer = S.peers.get(id);
   if (!peer) return;
   try { peer.pc.close(); } catch {}
+  if (peer.audioEl) {
+    pendingPlay.delete(peer.audioEl);
+    try { peer.audioEl.pause(); peer.audioEl.srcObject = null; } catch {}
+    peer.audioEl.remove();
+  }
+  try { peer.srcNode && peer.srcNode.disconnect(); } catch {}
+  try { peer.gainNode && peer.gainNode.disconnect(); } catch {}
   if (peer.el) peer.el.remove();
   S.lastBytes.delete(id);
   S.peers.delete(id);
@@ -255,26 +263,83 @@ function dropPeer(id) {
 /* ---------- audio + levels ---------- */
 
 function ensureAudioCtx() {
-  if (!S.audioCtx) S.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (!S.audioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    S.audioCtx = new Ctx();
+  }
+  if (S.audioCtx.state === 'suspended') S.audioCtx.resume().catch(() => {});
   return S.audioCtx;
 }
 
+/* Browsers only let audio start after a gesture. The context is created on the
+   join click, and anything still waiting for a gesture retries on the next tap. */
+const pendingPlay = new Set();
+function retryPending() {
+  ensureAudioCtx();
+  for (const el of [...pendingPlay]) {
+    el.play().then(() => pendingPlay.delete(el)).catch(() => {});
+  }
+}
+document.addEventListener('pointerdown', retryPending, { passive: true });
+document.addEventListener('touchstart', retryPending, { passive: true });
+document.addEventListener('keydown', retryPending);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') retryPending();
+});
+
 function attachRemoteAudio(peer, stream) {
   const ctx = ensureAudioCtx();
+  if (!ctx) return;
+
   const src = ctx.createMediaStreamSource(stream);
   const an = ctx.createAnalyser();
   an.fftSize = 512;
   an.smoothingTimeConstant = 0.65;
+  const gain = ctx.createGain();
+  gain.gain.value = 1;
   src.connect(an);
+  src.connect(gain);
   peer.analyser = an;
+  peer.srcNode = src;
+  peer.gainNode = gain;
 
+  // Off-screen element: a fallback for browsers that will not route a remote
+  // stream through Web Audio, and the media-session handle. Muted while the
+  // context plays, so nothing is ever heard twice.
   const audio = document.createElement('audio');
   audio.srcObject = stream;
   audio.autoplay = true;
   audio.playsInline = true;
-  audio.style.display = 'none';
+  audio.setAttribute('playsinline', '');
+  audio.setAttribute('webkit-playsinline', '');
+  audio.className = 'remote-audio';
+  audio.style.cssText = 'position:fixed;left:-10px;bottom:-10px;width:1px;height:1px;opacity:0;pointer-events:none;';
   document.body.appendChild(audio);
   peer.audioEl = audio;
+
+  const viaContext = () => {
+    try { gain.connect(ctx.destination); } catch (e) {}
+    audio.muted = true;
+    audio.play().catch(() => {});
+  };
+
+  if (ctx.state === 'running') {
+    peer.viaCtx = true;
+    viaContext();
+  } else {
+    audio.muted = false;
+    audio.play().catch(() => pendingPlay.add(audio));
+  }
+
+  // If the context never comes up, fall back to plain element playback.
+  setTimeout(() => {
+    if (peer.audioEl !== audio || peer.viaCtx) return;
+    if (ctx.state === 'running') { peer.viaCtx = true; viaContext(); return; }
+    try { gain.disconnect(ctx.destination); } catch (e) {}
+    audio.muted = false;
+    audio.play().catch(() => pendingPlay.add(audio));
+  }, 1500);
 }
 
 function selfLevel() {
@@ -520,7 +585,13 @@ function teardown(backToJoin) {
   S.timerId = S.statsId = null;
   for (const peer of S.peers.values()) {
     try { peer.pc.close(); } catch {}
-    if (peer.audioEl) peer.audioEl.remove();
+    try { peer.srcNode && peer.srcNode.disconnect(); } catch {}
+    try { peer.gainNode && peer.gainNode.disconnect(); } catch {}
+    if (peer.audioEl) {
+      pendingPlay.delete(peer.audioEl);
+      try { peer.audioEl.pause(); peer.audioEl.srcObject = null; } catch {}
+      peer.audioEl.remove();
+    }
   }
   S.peers.clear();
   S.lastBytes.clear();
