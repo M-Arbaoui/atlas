@@ -1,0 +1,65 @@
+# ATLAS — voice rooms in the browser
+
+Room-code voice calls for 2 to 4 people, built on WebRTC. One codebase, no framework,
+no build step: `public/` is plain HTML/CSS/JS, `server.js` is a small Node service that
+serves those files and relays the signalling messages.
+
+## What it does
+
+- Join with a name and a room code (4 people max per room).
+- Mesh call: every participant sends one audio stream to each of the others.
+- Mute / unmute, leave, live call timer, per-person speaking indicator.
+- Live quality panel measured from `RTCPeerConnection.getStats()`: bitrate, round-trip
+  time, jitter, packet loss and the negotiated codec, plus a per-person breakdown.
+
+## Run it
+
+```bash
+npm install
+npm start                 # http://localhost:8080
+```
+
+`getUserMedia` needs a secure context, so on a LAN use HTTPS or open it on `localhost`.
+
+## How it fits together
+
+```
+browser A ──┐                        ┌── browser B
+            ├── WebSocket /signal ───┤
+            │   (SDP + ICE only)     │
+            └── DTLS-SRTP audio ─────┘   peer to peer, not through the server
+```
+
+- `server.js` keeps a map of rooms. A newcomer receives the list of people already in
+  the room and offers to each of them, so there is never an offer/offer glare.
+- `public/app.js` holds one `RTCPeerConnection` per remote participant. Media is
+  captured once and the same track is added to every connection.
+- STUN: Google's public servers. No TURN is configured, so symmetric NAT and some
+  carrier-grade NAT paths will fail to connect (see "Limits").
+- Audio only: Opus at ~24 kbps per stream, with echo cancellation and noise
+  suppression enabled on capture.
+
+## Limits
+
+- Mesh means each phone sends one stream per other participant: 4 people = 3 upstream
+  streams each. Fine for voice, wrong for video or for more than 4 people (that needs
+  an SFU such as Jitsi or mediasoup).
+- No TURN: on symmetric NAT / 4G CGNAT a call can fail to establish.
+- A room code is not authentication. Anyone with the code can join while the room
+  exists; there is no rate limiting yet.
+- No recording, no persistence: nothing is stored, and the room disappears when the
+  last person leaves.
+
+## Deploying
+
+Any host that runs Node and allows WebSocket upgrades works (Render, Railway, Fly,
+a VPS). One service serves both the page and the signalling, so a single HTTPS URL is
+enough. Set `PORT` if the platform requires it.
+
+If you host the page somewhere static instead, set `window.ATLAS_SIGNAL_URL` before
+`app.js` loads and point it at the signalling server's `wss://` URL.
+
+## Next
+
+- Wrap the same `public/` folder as an Android APK (Capacitor) and build it in CI.
+- Optional TURN (coturn) for 4G-to-4G calls.
