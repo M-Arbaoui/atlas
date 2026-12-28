@@ -907,7 +907,7 @@ function renderPeerStats(rows) {
     li.className = 'peer-row';
     li.innerHTML =
       '<span class="p-name"><span class="swatch" style="--h:' + hueFor(peer.id) + '"></span>' + esc(peer.name) + '</span>' +
-      '<span class="p-bit">' + (r ? fmt(r.kbps, r.kbps < 10 ? 1 : 0) + ' kbps' : '—') + '</span>' +
+      '<span class="p-bit">' + (r ? fmt(r.inKbps, r.inKbps < 10 ? 1 : 0) + ' kbps' : '—') + '</span>' +
       '<span class="p-detail">' +
         (r ? '↑ ' + fmt(r.outKbps, r.outKbps < 10 ? 1 : 0) + ' kbps · RTT ' + fmt(r.rtt, 1) + ' ms · jitter ' + fmt(r.jitter, 1) +
              ' ms · loss ' + fmt(r.loss, 1) + '% · ' + r.codec +
