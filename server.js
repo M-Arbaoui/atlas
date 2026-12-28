@@ -20,9 +20,30 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
+// TURN is optional and configured with env vars, so adding a relay later is a
+// setting on the host, not a code change.
+function iceServers() {
+  const servers = [{
+    urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'],
+  }];
+  const urls = (process.env.TURN_URLS || '').split(',').map((u) => u.trim()).filter(Boolean);
+  if (urls.length) {
+    servers.push({
+      urls,
+      username: process.env.TURN_USERNAME || '',
+      credential: process.env.TURN_CREDENTIAL || '',
+    });
+  }
+  return servers;
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   let p = decodeURIComponent(url.pathname);
+  if (p === '/ice.json') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify({ iceServers: iceServers() }));
+  }
   if (p === '/') p = '/index.html';
   const file = path.join(ROOT, path.normalize(p).replace(/^(\.\.[/\\])+/, ''));
   if (!file.startsWith(ROOT)) { res.writeHead(403); return res.end('forbidden'); }
