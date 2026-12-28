@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 460" width="900" height="460" font-family="Inter, Helvetica, Arial, sans-serif">
+  <rect width="900" height="460" fill="#0b0913"/>
+  <text x="30" y="42" fill="#f4f2ff" font-size="19" font-weight="600">ATLAS media path</text>
+  <text x="30" y="66" fill="#8f8aa8" font-size="12.5">Signalling goes through the server. Audio does not, unless no direct path exists.</text>
+
+  <!-- server, top centre -->
+  <rect x="370" y="96" width="170" height="66" rx="14" fill="#151122" stroke="#2b2440"/>
+  <text x="455" y="122" fill="#f4f2ff" font-size="13" font-weight="600" text-anchor="middle">server.js</text>
+  <text x="455" y="142" fill="#8f8aa8" font-size="11" text-anchor="middle">rooms, SDP + ICE relay</text>
+
+  <!-- browsers -->
+  <rect x="40" y="190" width="210" height="104" rx="14" fill="#151122" stroke="#2b2440"/>
+  <text x="60" y="220" fill="#f4f2ff" font-size="14" font-weight="600">Browser A</text>
+  <text x="60" y="242" fill="#8f8aa8" font-size="11.5">microphone, Opus encoder</text>
+  <text x="60" y="262" fill="#8f8aa8" font-size="11.5">DTLS-SRTP</text>
+
+  <rect x="650" y="190" width="210" height="104" rx="14" fill="#151122" stroke="#2b2440"/>
+  <text x="670" y="220" fill="#f4f2ff" font-size="14" font-weight="600">Browser B</text>
+  <text x="670" y="242" fill="#8f8aa8" font-size="11.5">speaker, Opus decoder</text>
+  <text x="670" y="262" fill="#8f8aa8" font-size="11.5">DTLS-SRTP</text>
+
+  <!-- websockets to the server -->
+  <path d="M250 129 H 370" stroke="#6f6a86" stroke-width="1.6" stroke-dasharray="4 4" fill="none"/>
+  <path d="M540 129 H 650" stroke="#6f6a86" stroke-width="1.6" stroke-dasharray="4 4" fill="none"/>
+  <text x="310" y="120" fill="#6f6a86" font-size="10.5" text-anchor="middle">WebSocket</text>
+  <text x="595" y="120" fill="#6f6a86" font-size="10.5" text-anchor="middle">WebSocket</text>
+  <path d="M145 190 V 168 H 370" stroke="#2b2440" stroke-width="1.4" fill="none"/>
+  <path d="M765 190 V 168 H 540" stroke="#2b2440" stroke-width="1.4" fill="none"/>
+
+  <!-- direct media, between the browsers, below the boxes -->
+  <path d="M150 306 V 336 H 750 V 306" stroke="#8f7dff" stroke-width="2.5" fill="none"/>
+  <polygon points="750,306 744,320 756,320" fill="#8f7dff"/>
+  <text x="450" y="328" fill="#c9c2ff" font-size="12" text-anchor="middle">direct: DTLS-SRTP over the best candidate pair</text>
+  <text x="450" y="358" fill="#6f6a86" font-size="11" text-anchor="middle">UDP when it works, TCP when the network forces it</text>
+
+  <!-- TURN -->
+  <rect x="370" y="378" width="170" height="62" rx="14" fill="#151122" stroke="#2b2440"/>
+  <text x="455" y="404" fill="#f4f2ff" font-size="13" font-weight="600" text-anchor="middle">TURN relay</text>
+  <text x="455" y="424" fill="#8f8aa8" font-size="11" text-anchor="middle">only if no direct path</text>
+
+  <path d="M455 344 V 378" stroke="#5a5478" stroke-width="1.6" stroke-dasharray="5 4" fill="none"/>
+  <polygon points="455,378 450,367 460,367" fill="#5a5478"/>
+  <text x="470" y="366" fill="#6f6a86" font-size="10.5">fallback</text>
+
+  <text x="30" y="450" fill="#6f6a86" font-size="11">Nothing is stored: the server keeps a room code and a list of people, and the room disappears when the last one leaves.</text>
+</svg>

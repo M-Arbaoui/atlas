@@ -32,41 +32,17 @@ browser A ──┐                        ┌── browser B
 
 ### Media path
 
-```mermaid
-flowchart LR
-  A["Browser A<br/>microphone"] -- "DTLS-SRTP audio<br/>direct when a path exists" --> B["Browser B"]
-  A -- "same audio, relayed<br/>only if no direct path" --> T["TURN relay"]
-  T --> B
-  A <-. "signalling only: SDP + ICE<br/>WebSocket" .-> S["server.js"]
-  B <-. "signalling only" .-> S
-  S --- R["rooms: code -> people<br/>no audio, no storage"]
-```
+![ATLAS media path: audio goes browser to browser over DTLS-SRTP, or through a TURN relay when no direct path exists](docs/diagrams/media-path.svg)
 
 ### Signalling, one call
 
-```mermaid
-sequenceDiagram
-  participant A as Browser A
-  participant S as server.js
-  participant B as Browser B
-  A->>S: join(room, name)
-  S-->>A: joined(selfId, people)
-  B->>S: join(room, name)
-  S-->>B: joined(selfId, people)
-  S-->>A: peer-joined(B)
-  A->>S: signal offer (SDP)
-  S->>B: signal offer (SDP)
-  B->>S: signal answer (SDP)
-  S->>A: signal answer (SDP)
-  A->>S: signal ICE candidate
-  S->>B: signal ICE candidate
-  B->>A: DTLS-SRTP audio, peer to peer
-  Note over A,B: if both offer at once, perfect negotiation<br/>keeps one and rolls the other back
-  Note over A,B: if the socket drops, both keep the call,<br/>retry with backoff and rejoin the same room
-```
+![ATLAS signalling sequence: join, joined, peer-joined, offer, answer, ICE candidates, then peer-to-peer audio](docs/diagrams/signalling.svg)
 
-- `server.js` keeps a map of rooms. A newcomer receives the list of people already in
-  the room and offers to each of them, so there is never an offer/offer glare.
+- `server.js` keeps a map of rooms. The people already in the room receive
+  `peer-joined` and offer to the newcomer, who only answers, so the first handshake
+  has no offer/offer glare however many people arrive at once. Later collisions (both
+  sides restarting ICE, a microphone switched on at the same moment) are resolved by
+  perfect negotiation, with one polite side per pair.
 - `public/app.js` holds one `RTCPeerConnection` per remote participant. Media is
   captured once and the same track is added to every connection.
 - STUN: Google's public servers. TURN is optional and set on the host, not in the
