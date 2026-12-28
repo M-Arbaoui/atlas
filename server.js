@@ -8,6 +8,9 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 8080;
+// ATLAS_DEBUG=1 logs every signalling frame, in and out, with the connection it
+// belongs to. Off by default; turn it on for a deploy when a call needs tracing.
+const DEBUG = process.env.ATLAS_DEBUG === '1';
 const ROOT = path.join(__dirname, 'public');
 const MAX_PEOPLE = 8;
 // Bigger frames than this are a mistake or an attack: SDP is a few KB.
@@ -145,6 +148,7 @@ const newId = () => 'p' + (++counter).toString(36) + Math.random().toString(36).
 const newCallId = () => 'c' + (++counter).toString(36) + Math.random().toString(36).slice(2, 6);
 
 function sendTo(ws, msg) {
+  if (DEBUG) console.log('[atlas] ->', ws.connId || '?', msg.type, JSON.stringify(msg).slice(0, 240));
   if (ws.readyState === 1) ws.send(JSON.stringify(msg));
 }
 function sendConn(id, msg) {
@@ -198,6 +202,7 @@ wss.on('connection', (ws, req) => {
   ws.peer = null;
 
   const connId = newId();
+  ws.connId = connId;
   const conn = { id: connId, name: '', ws, room: null, busy: false };
   conns.set(connId, conn);
   sendTo(ws, { type: 'welcome', selfId: connId });
@@ -206,6 +211,7 @@ wss.on('connection', (ws, req) => {
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
+    if (DEBUG) console.log('[atlas] <-', connId, msg.type, JSON.stringify(msg).slice(0, 240));
 
     if (msg.type === 'presence') {
       sendTo(ws, { type: 'presence', people: presenceList(connId) });
