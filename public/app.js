@@ -371,13 +371,11 @@ async function nudgePeers() {
     if (!peer.pc.remoteDescription && peer.pc.signalingState === 'stable' && !peer.makingOffer) {
       peer.allowOffer = true;
       await sendOffer(peer);
-    } else if (peer.pc.remoteDescription && (peer.pc.connectionState === 'new' || peer.pc.connectionState === 'connecting')) {
-      // Stuck mid-handshake: a fresh ICE generation is cheap and usually fixes it.
-      if (now - (peer.lastNudge || 0) > 9000) {
-        peer.lastNudge = now;
-        try { peer.pc.restartIce(); } catch (e) {}
-      }
     }
+    // No restart from here on purpose: restartIce raises negotiationneeded,
+    // and a second offer on a pair that is still negotiating is what used to
+    // leave a connection stuck. Failed pairs are restarted by scheduleRestart,
+    // which only runs once the pair is actually failed or disconnected.
   }
 }
 setInterval(() => { if (!S.leaving && S.peers.size) nudgePeers(); }, 5000);
