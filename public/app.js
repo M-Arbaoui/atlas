@@ -4,9 +4,22 @@
 
 const $ = (id) => document.getElementById(id);
 const MAX_PEOPLE = 4;
-const ICE_SERVERS = [
+// Replaced at load time by /ice.json, which adds TURN when the host is
+// configured with TURN_URLS / TURN_USERNAME / TURN_CREDENTIAL.
+let ICE_SERVERS = [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
 ];
+
+async function loadIceConfig() {
+  try {
+    const res = await fetch('/ice.json', { cache: 'no-store' });
+    const cfg = await res.json();
+    if (cfg && Array.isArray(cfg.iceServers) && cfg.iceServers.length) ICE_SERVERS = cfg.iceServers;
+  } catch (e) {
+    /* keep the STUN-only default */
+  }
+}
+loadIceConfig();
 // Same origin by default; set window.ATLAS_SIGNAL_URL before this file to point a
 // statically hosted page at a separate signalling server.
 const SIGNAL_URL =
@@ -21,6 +34,7 @@ const S = {
   peers: new Map(),        // id -> peer
   localStream: null,
   muted: false,
+  listenOnly: false,
   startedAt: 0,
   timerId: null,
   statsId: null,
@@ -112,10 +126,20 @@ async function startCall(name, room) {
   S.room = room;
   S.leaving = false;
 
-  S.localStream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    video: false,
-  });
+  // The microphone is optional: if it is denied or missing, join anyway and
+  // listen. The mic button then offers to switch the microphone on.
+  try {
+    S.localStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false,
+    });
+    S.listenOnly = false;
+  } catch (err) {
+    const soft = ['NotAllowedError', 'PermissionDeniedError', 'NotFoundError', 'DevicesNotFoundError', 'NotReadableError', 'SecurityError'];
+    if (!err || !soft.includes(err.name)) throw err;
+    S.localStream = null;
+    S.listenOnly = true;
+  }
 
   await connectSocket();
 }
@@ -189,11 +213,14 @@ function createPeer(id, name) {
   const peer = { id, name: name || 'Guest', pc, muted: false, state: 'connecting', analyser: null, level: 0, el: null };
   S.peers.set(id, peer);
 
-  for (const track of S.localStream.getTracks()) pc.addTrack(track, S.localStream);
+  if (S.localStream) {
+    for (const track of S.localStream.getTracks()) pc.addTrack(track, S.localStream);
+  }
 
   pc.onicecandidate = (e) => {
     if (e.candidate) send({ type: 'signal', to: id, data: { candidate: e.candidate } });
   };
+  peer.pending = [];
   pc.ontrack = (e) => {
     const stream = e.streams[0] || new MediaStream([e.track]);
     attachRemoteAudio(peer, stream);
@@ -201,6 +228,9 @@ function createPeer(id, name) {
   const sync = () => {
     peer.state = pc.connectionState;
     updateTile(peer);
+    if (pc.connectionState === 'failed') scheduleRestart(peer, 0);
+    else if (pc.connectionState === 'disconnected') scheduleRestart(peer, 2500);
+    else if (pc.connectionState === 'connected') { peer.restarts = 0; peer.restarting = false; }
   };
   pc.onconnectionstatechange = sync;
   pc.oniceconnectionstatechange = sync;
@@ -211,12 +241,45 @@ function createPeer(id, name) {
 
 async function offerTo(peer) {
   try {
+    peer.initiator = true;
     const offer = await peer.pc.createOffer({ offerToReceiveAudio: true });
     await peer.pc.setLocalDescription(offer);
     send({ type: 'signal', to: peer.id, data: { sdp: peer.pc.localDescription, name: S.name } });
   } catch (e) {
     console.warn('offer failed', e);
   }
+}
+
+/* A dropped or failed connection is not the end: restart ICE a few times before
+   telling the user, and show the attempt on the tile. */
+function scheduleRestart(peer, delay) {
+  if (peer.restartTimer) return;
+  const attempts = peer.restarts || 0;
+  if (attempts >= 5) { peer.state = 'failed'; updateTile(peer); return; }
+  const wait = delay + (peer.initiator ? 0 : 4000);
+  peer.restartTimer = setTimeout(() => {
+    peer.restartTimer = null;
+    restartIce(peer);
+  }, wait);
+}
+
+async function restartIce(peer) {
+  if (!peer.pc || peer.pc.connectionState === 'connected') return;
+  peer.restarts = (peer.restarts || 0) + 1;
+  peer.restarting = true;
+  peer.state = 'restarting';
+  updateTile(peer);
+  try { peer.pc.restartIce(); } catch (e) {}
+  try {
+    if (peer.pc.signalingState === 'stable') {
+      const offer = await peer.pc.createOffer({ iceRestart: true });
+      await peer.pc.setLocalDescription(offer);
+      send({ type: 'signal', to: peer.id, data: { sdp: peer.pc.localDescription, name: S.name } });
+    }
+  } catch (e) {
+    console.warn('ice restart', e);
+  }
+  setTimeout(() => { peer.restarting = false; }, 6000);
 }
 
 async function onSignal(from, data) {
@@ -234,11 +297,26 @@ async function onSignal(from, data) {
         await peer.pc.setLocalDescription(answer);
         send({ type: 'signal', to: from, data: { sdp: peer.pc.localDescription } });
       }
+      await flushCandidates(peer);
     } else if (data.candidate) {
-      await peer.pc.addIceCandidate(data.candidate);
+      if (!peer.pc.remoteDescription || !peer.pc.remoteDescription.type) {
+        // Candidates can arrive before the offer/answer is applied; dropping them
+        // used to kill the connection. Hold them and apply them in order.
+        peer.pending.push(data.candidate);
+      } else {
+        await peer.pc.addIceCandidate(data.candidate).catch(() => {});
+      }
     }
   } catch (e) {
     console.warn('signal handling', e);
+  }
+}
+
+async function flushCandidates(peer) {
+  if (!peer.pending || !peer.pending.length) return;
+  const queue = peer.pending.splice(0);
+  for (const cand of queue) {
+    try { await peer.pc.addIceCandidate(cand); } catch (e) {}
   }
 }
 
@@ -427,6 +505,10 @@ function renderTiles() {
   const count = S.peers.size + 1;
   $('tiles').dataset.count = String(Math.min(count, 4));
   $('stage-hint').hidden = S.peers.size > 0;
+  if (S.listenOnly && S.peers.size === 0) {
+    $('stage-hint').textContent = 'Listening only - the microphone is blocked. Tap Speak to try again.';
+    $('stage-hint').hidden = false;
+  }
   $('people-count').textContent = count + (count === 1 ? ' person' : ' people');
   const list = [...$('tiles').children];
   // keep self first, peers after
@@ -436,14 +518,17 @@ function renderTiles() {
 
 function updateTile(peer) {
   if (!peer.el) return;
-  peer.el.dataset.state = peer.state === 'connected' || peer.state === 'completed' ? 'connected' : peer.state;
+  peer.el.dataset.state =
+    peer.state === 'connected' || peer.state === 'completed' ? 'connected' :
+    peer.state === 'restarting' ? 'disconnected' : peer.state;
   peer.el.dataset.muted = peer.muted ? 'true' : 'false';
   if (peer.muted) peer.el.dataset.speaking = 'false';
   const badge = peer.el.querySelector('.tile-badge');
   if (badge) {
     badge.textContent =
-      peer.state === 'failed' ? 'Failed' :
-      peer.state === 'disconnected' ? 'Reconnecting' :
+      peer.state === 'restarting' ? 'Reconnecting…' :
+      peer.state === 'failed' ? 'No connection' :
+      peer.state === 'disconnected' ? 'Reconnecting…' :
       peer.state === 'connected' ? 'Connected' : 'Connecting';
   }
 }
@@ -561,6 +646,7 @@ function enterCall() {
   addSelfTile();
   renderTiles();
   renderPeerStats();
+  updateMicUi();
 
   S.startedAt = Date.now();
   clearInterval(S.timerId);
@@ -618,6 +704,7 @@ function teardown(backToJoin) {
     $('mic-label').textContent = 'Mute';
     $('mic-btn').setAttribute('aria-pressed', 'false');
     S.muted = false;
+    S.listenOnly = false;
     $('mic-btn').querySelector('.i-mic').hidden = false;
     $('mic-btn').querySelector('.i-mic-off').hidden = true;
     const btn = $('join-btn');
@@ -635,20 +722,54 @@ function leave() {
 
 $('leave-btn').addEventListener('click', leave);
 
+function updateMicUi() {
+  const btn = $('mic-btn');
+  const on = S.listenOnly ? false : S.muted;
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  btn.querySelector('.i-mic').hidden = !!on;
+  btn.querySelector('.i-mic-off').hidden = !on;
+  $('mic-label').textContent = S.listenOnly ? 'Speak' : (S.muted ? 'Unmute' : 'Mute');
+  const selfTile = $('self-tile');
+  if (selfTile) {
+    selfTile.dataset.muted = on ? 'true' : 'false';
+    if (on) selfTile.dataset.speaking = 'false';
+  }
+}
+
+/* Switching the microphone on later, in a call that started without one. */
+async function enableMic() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false,
+    });
+    S.localStream = stream;
+    S.listenOnly = false;
+    S.muted = false;
+    S.selfAnalyser = null;
+    for (const peer of S.peers.values()) {
+      try {
+        for (const track of stream.getTracks()) peer.pc.addTrack(track, stream);
+        if (peer.pc.signalingState === 'stable') {
+          const offer = await peer.pc.createOffer();
+          await peer.pc.setLocalDescription(offer);
+          send({ type: 'signal', to: peer.id, data: { sdp: peer.pc.localDescription, name: S.name } });
+        }
+      } catch (e) { console.warn('enable mic', e); }
+    }
+    updateMicUi();
+  } catch (e) {
+    showToast('The microphone is still blocked. Allow it in the browser settings, then tap again.');
+  }
+}
+
 $('mic-btn').addEventListener('click', () => {
+  if (S.listenOnly) { enableMic(); return; }
   S.muted = !S.muted;
   if (S.localStream) S.localStream.getAudioTracks().forEach((t) => { t.enabled = !S.muted; });
   send({ type: 'state', muted: S.muted });
-  const btn = $('mic-btn');
-  btn.setAttribute('aria-pressed', S.muted ? 'true' : 'false');
-  btn.querySelector('.i-mic').hidden = S.muted;
-  btn.querySelector('.i-mic-off').hidden = !S.muted;
-  $('mic-label').textContent = S.muted ? 'Unmute' : 'Mute';
-  const selfTile = $('self-tile');
-  if (selfTile) {
-    selfTile.dataset.muted = S.muted ? 'true' : 'false';
-    if (S.muted) selfTile.dataset.speaking = 'false';
-  }
+  updateMicUi();
 });
 
 function toggleStats(force) {
