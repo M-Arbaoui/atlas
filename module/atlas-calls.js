@@ -442,34 +442,45 @@
     /* ---------------- socket ---------------- */
     function send(msg) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(msg)); }
 
+    let socketPromise = null;
+
     function ensureSocket() {
-      if (S.ws && S.ws.readyState === 1) return Promise.resolve();
-      return new Promise((resolve, reject) => {
-        const gen = S.session;
+      // One socket per session. A second call to connect() while the first is
+      // still opening must join that attempt, not open a rival socket.
+      if (S.ws && S.ws.readyState === 1 && S.connId) return Promise.resolve();
+      if (socketPromise) return socketPromise;
+      socketPromise = new Promise((resolve, reject) => {
         const ws = new WebSocket(opt.endpoint);
         S.ws = ws;
+        let done = false;
         // A free signalling host can take ~15 s to wake: wait, do not kill it.
-        const timer = setTimeout(() => { if (ws.readyState !== 1) reject(new Error(t('errNoAnswer'))); }, 25000);
-        ws.onopen = () => {
-          clearTimeout(timer);
-          send({ type: 'hello', name: opt.me.name, userId: opt.me.id });
-          resolve();
-        };
+        const timer = setTimeout(() => {
+          if (done) return;
+          done = true;
+          socketPromise = null;
+          reject(new Error(t('errNoAnswer')));
+        }, 25000);
+        ws.onopen = () => { send({ type: 'hello', name: opt.me.name, userId: opt.me.id }); };
         ws.onmessage = (ev) => {
           if (S.ws !== ws) return;
           let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
+          if (msg.type === 'welcome') {
+            S.connId = msg.selfId;
+            if (!done) { done = true; clearTimeout(timer); socketPromise = null; resolve(); }
+          }
           onMessage(msg);
         };
         ws.onclose = () => {
-          clearTimeout(timer);
-          if (S.ws !== ws) return;
+          if (!done) { done = true; clearTimeout(timer); socketPromise = null; reject(new Error(t('errNoAnswer'))); }
           stopTone();
-          if (S.leaving || gen !== S.session) return;
+          if (S.ws !== ws) return;
+          if (S.leaving) return;
           if (!S.room) return;
           scheduleReconnect();
         };
         ws.onerror = () => {};
       });
+      return socketPromise;
     }
 
     function scheduleReconnect() {
@@ -489,7 +500,7 @@
 
     function onMessage(msg) {
       switch (msg.type) {
-        case 'welcome': S.connId = msg.selfId; break;
+        case 'welcome': S.connId = msg.selfId; break;   // also resolves ensureSocket
         case 'presence': emit('presence', msg.people || []); break;
         case 'incoming':
           if (S.call.state !== 'idle') { send({ type: 'decline', callId: msg.callId }); return; }

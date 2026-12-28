@@ -220,6 +220,24 @@ wss.on('connection', (ws, req) => {
 
     if (msg.type === 'hello') {
       conn.name = String(msg.name || '').trim().slice(0, 24);
+      // The client may bring its own identity: the host app's user id. When it
+      // does, that id is what presence carries and what a call is addressed to,
+      // so no mapping between two id spaces is ever needed. Without one, the
+      // generated connection id stays.
+      const wanted = String(msg.userId || '').trim();
+      if (wanted && wanted !== conn.id && /^[A-Za-z0-9._:@+-]{1,64}$/.test(wanted)) {
+        const previous = conns.get(wanted);
+        if (previous && previous !== conn) {
+          // Newest wins, so a reconnect never leaves a ghost that eats calls.
+          sendTo(previous.ws, { type: 'error', code: 'replaced', message: 'This account connected somewhere else.' });
+          try { previous.ws.close(4001, 'replaced'); } catch (e) {}
+          if (conns.get(wanted) === previous) conns.delete(wanted);
+        }
+        if (conns.get(conn.id) === conn) conns.delete(conn.id);
+        conn.id = wanted;
+        conns.set(wanted, conn);
+        ws.connId = wanted;
+      }
       broadcastPresence();
       return;
     }
@@ -334,7 +352,9 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', () => {
-    conns.delete(connId);
+    // Only remove the entry if it is still ours: a replaced connection must not
+    // delete the record of the one that took over its id.
+    if (conns.get(connId) === conn || conns.get(conn.id) === conn) conns.delete(conn.id);
     const p = ws.peer;
     if (p) {
       const room = rooms.get(p.room);
