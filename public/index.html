@@ -8,6 +8,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
+<script src="/vendor/qrcode.js" defer></script>
 </head>
 <body>
 
@@ -66,7 +67,8 @@
     <div class="room-pill">
       <span class="live-dot" id="live-dot"></span>
       <span id="room-label">ROOM</span>
-      <button id="copy-room" class="copy-btn" type="button">Copy</button>
+      <button id="copy-room" class="copy-btn" type="button" title="Copy the invite link">Invite</button>
+      <button id="qr-btn" class="copy-btn" type="button" title="Show a QR code for the invite link">QR</button>
     </div>
     <div class="call-meta">
       <span id="call-timer">00:00</span>
@@ -106,6 +108,28 @@
     </button>
   </div>
 </section>
+
+<!-- ============ INVITE ============ -->
+<div id="invite-panel" class="invite-panel" role="dialog" aria-modal="true" aria-labelledby="invite-title" hidden>
+  <div class="invite-card">
+    <div class="invite-head">
+      <div>
+        <h2 id="invite-title">Invite to this room</h2>
+        <p>Point a phone camera at the code, or send the link.</p>
+      </div>
+      <button id="invite-close" class="icon-btn" type="button" aria-label="Close the invite">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div id="qr-box" class="qr-box" aria-label="QR code for the invite link"></div>
+    <p id="qr-room" class="qr-room"></p>
+    <div class="invite-link">
+      <input id="invite-url" type="text" readonly spellcheck="false" aria-label="Invite link">
+      <button id="invite-copy" class="primary-btn small" type="button"><span>Copy link</span></button>
+    </div>
+    <p id="invite-note" class="invite-note">The link opens the room with the code already filled in.</p>
+  </div>
+</div>
 
 <!-- ============ STATS ============ -->
 <aside id="stats-panel" class="stats-panel" hidden aria-label="Call quality">

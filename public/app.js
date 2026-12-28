@@ -975,6 +975,7 @@ function teardown(backToJoin) {
   S.selfAnalyser = null;
   S.selfId = null;
   if (backToJoin) {
+    closeInvite();
     $('call-screen').hidden = true;
     $('join-screen').hidden = false;
     $('stats-panel').hidden = true;
@@ -1068,16 +1069,60 @@ $('stats-toggle').addEventListener('click', () => toggleStats());
 $('stats-btn').addEventListener('click', () => toggleStats());
 $('stats-close').addEventListener('click', () => toggleStats(false));
 
+/* The invite is the whole link, not just the code: the person who taps it lands
+   on the join screen with the room already filled in. */
+function inviteLink() {
+  const room = S.room || fmtRoom($('room-input').value);
+  return location.origin + location.pathname + '?room=' + encodeURIComponent(room);
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
+
 $('copy-room').addEventListener('click', async () => {
   const btn = $('copy-room');
-  try {
-    await navigator.clipboard.writeText(S.room);
-    btn.textContent = 'Copied';
-  } catch {
-    btn.textContent = S.room;
-  }
-  setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
+  const ok = await copyText(inviteLink());
+  btn.textContent = ok ? 'Link copied' : 'Select it below';
+  if (!ok) openInvite();
+  setTimeout(() => { btn.textContent = 'Invite'; }, 1800);
 });
+
+function renderQr() {
+  const box = $('qr-box');
+  const link = inviteLink();
+  $('invite-url').value = link;
+  $('qr-room').textContent = S.room || fmtRoom($('room-input').value);
+  box.innerHTML = '';
+  if (typeof qrcode !== 'function') {
+    $('invite-note').textContent = 'The QR code could not load. Send the link instead.';
+    return;
+  }
+  try {
+    const qr = qrcode(0, 'M');
+    qr.addData(link);
+    qr.make();
+    box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+  } catch (e) {
+    $('invite-note').textContent = 'The QR code could not be built. Send the link instead.';
+  }
+}
+
+function openInvite() {
+  renderQr();
+  $('invite-panel').hidden = false;
+}
+function closeInvite() { $('invite-panel').hidden = true; }
+
+$('qr-btn').addEventListener('click', openInvite);
+$('invite-close').addEventListener('click', closeInvite);
+$('invite-panel').addEventListener('click', (e) => { if (e.target === $('invite-panel')) closeInvite(); });
+$('invite-copy').addEventListener('click', async () => {
+  const ok = await copyText($('invite-url').value);
+  $('invite-copy').querySelector('span').textContent = ok ? 'Copied' : 'Select it';
+  setTimeout(() => { $('invite-copy').querySelector('span').textContent = 'Copy link'; }, 1600);
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('invite-panel').hidden) closeInvite(); });
 
 function showToast(msg) {
   if (!msg) return;
