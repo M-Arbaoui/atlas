@@ -30,13 +30,54 @@ browser A ──┐                        ┌── browser B
             └── DTLS-SRTP audio ─────┘   peer to peer, not through the server
 ```
 
+### Media path
+
+```mermaid
+flowchart LR
+  A["Browser A<br/>microphone"] -- "DTLS-SRTP audio<br/>direct when a path exists" --> B["Browser B"]
+  A -- "same audio, relayed<br/>only if no direct path" --> T["TURN relay"]
+  T --> B
+  A <-. "signalling only: SDP + ICE<br/>WebSocket" .-> S["server.js"]
+  B <-. "signalling only" .-> S
+  S --- R["rooms: code -> people<br/>no audio, no storage"]
+```
+
+### Signalling, one call
+
+```mermaid
+sequenceDiagram
+  participant A as Browser A
+  participant S as server.js
+  participant B as Browser B
+  A->>S: join(room, name)
+  S-->>A: joined(selfId, people)
+  B->>S: join(room, name)
+  S-->>B: joined(selfId, people)
+  S-->>A: peer-joined(B)
+  A->>S: signal offer (SDP)
+  S->>B: signal offer (SDP)
+  B->>S: signal answer (SDP)
+  S->>A: signal answer (SDP)
+  A->>S: signal ICE candidate
+  S->>B: signal ICE candidate
+  B->>A: DTLS-SRTP audio, peer to peer
+  Note over A,B: if both offer at once, perfect negotiation<br/>keeps one and rolls the other back
+  Note over A,B: if the socket drops, both keep the call,<br/>retry with backoff and rejoin the same room
+```
+
 - `server.js` keeps a map of rooms. A newcomer receives the list of people already in
   the room and offers to each of them, so there is never an offer/offer glare.
 - `public/app.js` holds one `RTCPeerConnection` per remote participant. Media is
   captured once and the same track is added to every connection.
 - STUN: Google's public servers. TURN is optional and set on the host, not in the
   code: `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` are served to the browser by
-  `/ice.json`, so a relay can be added or swapped without a code change.
+  `/ice.json`, so a relay can be added or swapped without a code change. With
+  `TURN_SECRET` set, `/ice.json` mints expiring credentials instead (the coturn
+  REST convention: username `"<expiry>:atlas"`, credential
+  `base64(HMAC-SHA1(secret, username))`).
+- Listening without a microphone is allowed: if capture is denied or absent, the
+  room still joins, the tile says "listening", and the microphone button offers to
+  switch it on later, which renegotiates the connection.
 - Resilience: a dropped network keeps the call on screen with a "reconnecting" strip.
   The signalling socket retries with backoff and rejoins the same room by itself, and
   the audio connections rebuild once it is back. Leave is final: it closes the socket
@@ -56,6 +97,12 @@ browser A ──┐                        ┌── browser B
   exists; there is no rate limiting yet.
 - No recording, no persistence: nothing is stored, and the room disappears when the
   last person leaves.
+- Room codes are six random characters from a 32-symbol alphabet, about one in a
+  billion, but a code is still the only key: whoever has it can join while the room
+  exists. The server limits joins per IP and caps a signalling frame at 64 KB.
+- A room holds up to 8 people. Past 4 the page says so and the outgoing Opus ceiling
+  drops to 16 kbps per stream, because each participant then carries 7 upstream
+  streams.
 
 ## Deploying
 
@@ -69,4 +116,6 @@ If you host the page somewhere static instead, set `window.ATLAS_SIGNAL_URL` bef
 ## Next
 
 - Wrap the same `public/` folder as an Android APK (Capacitor) and build it in CI.
+- Export a measurement session to CSV, and show whether the chosen candidate pair is
+  direct or relayed.
 - Self-hosted coturn with time-limited credentials, replacing the public relay.
