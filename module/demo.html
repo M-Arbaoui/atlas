@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ATLAS call layer: demo host</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 28px; background: #0b0913; color: #f4f2ff; font-family: system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 20px; color: #8f8aa8; font-size: 13px; }
+  ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; max-width: 380px; }
+  li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border: 1px solid rgba(255,255,255,.1); border-radius: 12px; }
+  button { font: inherit; font-size: 12.5px; padding: 7px 14px; border-radius: 999px; border: 1px solid rgba(143,125,255,.4); background: rgba(143,125,255,.16); color: #d9d3ff; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  .status { margin-top: 18px; font-size: 12px; color: #8f8aa8; }
+</style>
+</head>
+<body>
+<h1>ATLAS call layer</h1>
+<p class="sub">This page is a host app: it owns the list of people and mounts the call module.</p>
+<ul id="people"></ul>
+<p class="status" id="status">connecting...</p>
+
+<script src="./atlas-calls.js"></script>
+<script>
+  const params = new URLSearchParams(location.search);
+  const name = params.get('name') || 'Guest';
+  const statusEl = document.getElementById('status');
+  const listEl = document.getElementById('people');
+  let people = [];
+
+  const calls = AtlasCalls.create({
+    endpoint: 'wss://atlas-qh9o.onrender.com/signal',
+    iceServers: [],
+    me: { id: 'demo-' + name.toLowerCase(), name },
+    theme: params.get('theme') || 'dark',
+  });
+  window.calls = calls;
+
+  calls.on('presence', (list) => { people = list; render(); });
+  calls.on('incoming', () => { statusEl.textContent = 'incoming call'; });
+  calls.on('ringing', () => { statusEl.textContent = 'ringing'; });
+  calls.on('accepted', () => { statusEl.textContent = 'in call'; });
+  calls.on('ended', (e) => { statusEl.textContent = 'call ended: ' + e.reason; render(); });
+  calls.on('error', (e) => { statusEl.textContent = 'error: ' + (e.message || e.code); });
+
+  function render() {
+    listEl.innerHTML = '';
+    if (!people.length) { listEl.innerHTML = '<li><span>nobody else online</span></li>'; return; }
+    for (const person of people) {
+      const li = document.createElement('li');
+      const span = document.createElement('span');
+      span.textContent = person.name + (person.busy ? ' (in a call)' : '');
+      const btn = document.createElement('button');
+      btn.textContent = 'Call';
+      btn.disabled = person.busy || calls.state !== 'idle';
+      btn.addEventListener('click', () => calls.call({ id: person.id, name: person.name }).catch((e) => { statusEl.textContent = String(e.message); }));
+      li.append(span, btn);
+      listEl.appendChild(li);
+    }
+  }
+
+  calls.connect().then(() => { statusEl.textContent = 'online as ' + name; }).catch(() => { statusEl.textContent = 'not connected'; });
+</script>
+</body>
+</html>
