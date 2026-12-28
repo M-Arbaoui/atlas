@@ -203,15 +203,20 @@ function connectSocket(isReconnect) {
         for (const p of msg.peers) {
           const peer = S.peers.get(p.id) || createPeer(p.id, p.name);
           peer.muted = !!p.muted;
-          peer.allowOffer = true;
-          sendOffer(peer);
+          // No offer here: the people already in the room offer to us.
         }
         if (S.muted) send({ type: 'state', muted: true });
         renderTiles();
         if (!settled) { settled = true; resolve(); }
       } else if (msg.type === 'peer-joined') {
-        // They will send us the offer.
-        if (!S.peers.has(msg.id)) { createPeer(msg.id, msg.name); renderTiles(); }
+        // We were here first, so we offer: the newcomer only answers. That keeps
+        // the first handshake collision-free however many people arrive at once.
+        if (!S.peers.has(msg.id)) {
+          const peer = createPeer(msg.id, msg.name);
+          renderTiles();
+          peer.allowOffer = true;
+          sendOffer(peer);
+        }
       } else if (msg.type === 'peer-state') {
         const peer = S.peers.get(msg.id);
         if (peer) { peer.muted = !!msg.muted; updateTile(peer); }
