@@ -40,7 +40,7 @@
 
   <path d="M455 344 V 378" stroke="#5a5478" stroke-width="1.6" stroke-dasharray="5 4" fill="none"/>
   <polygon points="455,378 450,367 460,367" fill="#5a5478"/>
-  <text x="470" y="366" fill="#6f6a86" font-size="10.5">fallback</text>
+  <text x="442" y="374" fill="#6f6a86" font-size="10.5" text-anchor="end">fallback</text>
 
   <text x="30" y="450" fill="#6f6a86" font-size="11">Nothing is stored: the server keeps a room code and a list of people, and the room disappears when the last one leaves.</text>
 </svg>
