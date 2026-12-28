@@ -1,0 +1,616 @@
+'use strict';
+
+/* ATLAS — WebRTC mesh voice rooms, no framework, no build step. */
+
+const $ = (id) => document.getElementById(id);
+const MAX_PEOPLE = 4;
+const ICE_SERVERS = [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+];
+// Same origin by default; set window.ATLAS_SIGNAL_URL before this file to point a
+// statically hosted page at a separate signalling server.
+const SIGNAL_URL =
+  window.ATLAS_SIGNAL_URL ||
+  (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/signal';
+
+const S = {
+  ws: null,
+  selfId: null,
+  room: null,
+  name: null,
+  peers: new Map(),        // id -> peer
+  localStream: null,
+  muted: false,
+  startedAt: 0,
+  timerId: null,
+  statsId: null,
+  lastBytes: new Map(),
+  audioCtx: null,
+  selfAnalyser: null,
+  statsOpen: false,
+  leaving: false,
+  retries: 0,
+};
+
+/* ---------- helpers ---------- */
+
+const esc = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function hueFor(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) % 360;
+  return 235 + (h % 55) - 25; // stay in the violet family
+}
+
+function initials(name) {
+  const parts = String(name).trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  return (parts[0][0] + (parts[1] ? parts[1][0] : '')).toUpperCase();
+}
+
+function fmtRoom(raw) {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 10);
+}
+
+function randomCode() {
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let tail = '';
+  for (let i = 0; i < 3; i++) tail += abc[Math.floor(Math.random() * abc.length)];
+  return 'ATLAS-' + tail;
+}
+
+function send(msg) {
+  if (S.ws && S.ws.readyState === WebSocket.OPEN) S.ws.send(JSON.stringify(msg));
+}
+
+/* ---------- join flow ---------- */
+
+$('random-room').addEventListener('click', () => {
+  $('room-input').value = randomCode();
+});
+
+$('room-input').addEventListener('input', (e) => {
+  e.target.value = fmtRoom(e.target.value);
+});
+
+$('join-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('name-input').value.trim();
+  const room = fmtRoom($('room-input').value);
+  const err = $('join-error');
+  err.hidden = true;
+
+  if (!name) return showError('Type a name first.');
+  if (room.length < 3) return showError('The room code needs at least 3 characters.');
+
+  const btn = $('join-btn');
+  btn.disabled = true;
+  btn.querySelector('span').textContent = 'Connecting…';
+  try {
+    await startCall(name, room);
+  } catch (ex) {
+    showError(ex && ex.message ? ex.message : 'Could not start the call.');
+    btn.disabled = false;
+    btn.querySelector('span').textContent = 'Join the room';
+    teardown(false);
+  }
+});
+
+function showError(msg) {
+  const el = $('join-error');
+  el.textContent = msg;
+  el.hidden = false;
+}
+
+async function startCall(name, room) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error('This browser cannot capture audio (needs HTTPS or localhost).');
+  }
+  S.name = name;
+  S.room = room;
+  S.leaving = false;
+
+  S.localStream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    video: false,
+  });
+
+  await connectSocket();
+}
+
+function connectSocket() {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const ws = new WebSocket(SIGNAL_URL);
+    S.ws = ws;
+    const failTimer = setTimeout(() => {
+      if (!settled) { settled = true; reject(new Error('The signalling server did not answer.')); ws.close(); }
+    }, 8000);
+
+    ws.onopen = () => {
+      send({ type: 'join', room: S.room, name: S.name });
+    };
+
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+
+      if (msg.type === 'joined') {
+        clearTimeout(failTimer);
+        S.selfId = msg.selfId;
+        S.retries = 0;
+        enterCall();
+        // The newcomer offers to everyone already in the room: no glare.
+        for (const p of msg.peers) {
+          const peer = createPeer(p.id, p.name);
+          peer.muted = !!p.muted;
+          offerTo(peer);
+        }
+        renderTiles();
+        if (!settled) { settled = true; resolve(); }
+      } else if (msg.type === 'peer-joined') {
+        // They will send us the offer.
+        if (!S.peers.has(msg.id)) { createPeer(msg.id, msg.name); renderTiles(); }
+      } else if (msg.type === 'peer-state') {
+        const peer = S.peers.get(msg.id);
+        if (peer) { peer.muted = !!msg.muted; updateTile(peer); }
+      } else if (msg.type === 'signal') {
+        onSignal(msg.from, msg.data);
+      } else if (msg.type === 'peer-left') {
+        dropPeer(msg.id);
+      } else if (msg.type === 'error') {
+        clearTimeout(failTimer);
+        if (!settled) { settled = true; reject(new Error(msg.message || 'Could not join.')); }
+        else { showToast(msg.message); leave(); }
+      }
+    };
+
+    ws.onclose = () => {
+      clearTimeout(failTimer);
+      if (!settled) { settled = true; reject(new Error('The signalling server is unreachable.')); return; }
+      if (S.leaving) return;
+      if (S.retries < 3) {
+        S.retries++;
+        setTimeout(() => { if (!S.leaving) connectSocket().catch(() => {}); }, 900 * S.retries);
+      } else {
+        showToast('Connection lost.');
+        leave();
+      }
+    };
+  });
+}
+
+/* ---------- peers ---------- */
+
+function createPeer(id, name) {
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle' });
+  const peer = { id, name: name || 'Guest', pc, muted: false, state: 'connecting', analyser: null, level: 0, el: null };
+  S.peers.set(id, peer);
+
+  for (const track of S.localStream.getTracks()) pc.addTrack(track, S.localStream);
+
+  pc.onicecandidate = (e) => {
+    if (e.candidate) send({ type: 'signal', to: id, data: { candidate: e.candidate } });
+  };
+  pc.ontrack = (e) => {
+    const stream = e.streams[0] || new MediaStream([e.track]);
+    attachRemoteAudio(peer, stream);
+  };
+  const sync = () => {
+    peer.state = pc.connectionState;
+    updateTile(peer);
+  };
+  pc.onconnectionstatechange = sync;
+  pc.oniceconnectionstatechange = sync;
+
+  addTile(peer);
+  return peer;
+}
+
+async function offerTo(peer) {
+  try {
+    const offer = await peer.pc.createOffer({ offerToReceiveAudio: true });
+    await peer.pc.setLocalDescription(offer);
+    send({ type: 'signal', to: peer.id, data: { sdp: peer.pc.localDescription, name: S.name } });
+  } catch (e) {
+    console.warn('offer failed', e);
+  }
+}
+
+async function onSignal(from, data) {
+  let peer = S.peers.get(from);
+  if (!peer) {
+    if (!data || !data.sdp || data.sdp.type !== 'offer') return;
+    peer = createPeer(from, data.name);
+    renderTiles();
+  }
+  try {
+    if (data.sdp) {
+      await peer.pc.setRemoteDescription(data.sdp);
+      if (data.sdp.type === 'offer') {
+        const answer = await peer.pc.createAnswer();
+        await peer.pc.setLocalDescription(answer);
+        send({ type: 'signal', to: from, data: { sdp: peer.pc.localDescription } });
+      }
+    } else if (data.candidate) {
+      await peer.pc.addIceCandidate(data.candidate);
+    }
+  } catch (e) {
+    console.warn('signal handling', e);
+  }
+}
+
+function dropPeer(id) {
+  const peer = S.peers.get(id);
+  if (!peer) return;
+  try { peer.pc.close(); } catch {}
+  if (peer.el) peer.el.remove();
+  S.lastBytes.delete(id);
+  S.peers.delete(id);
+  renderTiles();
+  renderPeerStats();
+}
+
+/* ---------- audio + levels ---------- */
+
+function ensureAudioCtx() {
+  if (!S.audioCtx) S.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return S.audioCtx;
+}
+
+function attachRemoteAudio(peer, stream) {
+  const ctx = ensureAudioCtx();
+  const src = ctx.createMediaStreamSource(stream);
+  const an = ctx.createAnalyser();
+  an.fftSize = 512;
+  an.smoothingTimeConstant = 0.65;
+  src.connect(an);
+  peer.analyser = an;
+
+  const audio = document.createElement('audio');
+  audio.srcObject = stream;
+  audio.autoplay = true;
+  audio.playsInline = true;
+  audio.style.display = 'none';
+  document.body.appendChild(audio);
+  peer.audioEl = audio;
+}
+
+function selfLevel() {
+  if (S.muted || !S.localStream) return 0;
+  if (!S.selfAnalyser) {
+    const ctx = ensureAudioCtx();
+    const src = ctx.createMediaStreamSource(S.localStream);
+    const an = ctx.createAnalyser();
+    an.fftSize = 512;
+    an.smoothingTimeConstant = 0.65;
+    src.connect(an);
+    S.selfAnalyser = an;
+  }
+  return readLevel(S.selfAnalyser);
+}
+
+const levelBuf = new Uint8Array(512);
+function readLevel(analyser) {
+  analyser.getByteTimeDomainData(levelBuf);
+  let sum = 0;
+  for (let i = 0; i < levelBuf.length; i++) {
+    const v = (levelBuf[i] - 128) / 128;
+    sum += v * v;
+  }
+  return Math.sqrt(sum / levelBuf.length);
+}
+
+let frame = 0;
+function meterLoop() {
+  frame++;
+  if (frame % 3 === 0) {
+    for (const peer of S.peers.values()) {
+      if (!peer.analyser) continue;
+      const lvl = readLevel(peer.analyser);
+      peer.level = lvl;
+      const speaking = lvl > 0.02 && !peer.muted;
+      if (peer.el) {
+        peer.el.dataset.speaking = speaking ? 'true' : 'false';
+        peer.el.style.setProperty('--lvl', Math.min(1, lvl * 5.5).toFixed(3));
+      }
+    }
+    const selfTile = document.querySelector('.tile[data-self="true"]');
+    if (selfTile) {
+      const lvl = selfLevel();
+      selfTile.dataset.speaking = lvl > 0.02 ? 'true' : 'false';
+      selfTile.style.setProperty('--lvl', Math.min(1, lvl * 5.5).toFixed(3));
+    }
+  }
+  requestAnimationFrame(meterLoop);
+}
+
+/* ---------- tiles ---------- */
+
+function addTile(peer) {
+  const el = document.createElement('article');
+  el.className = 'tile';
+  el.dataset.id = peer.id;
+  el.dataset.state = 'connecting';
+  el.style.setProperty('--h', hueFor(peer.id));
+  el.innerHTML =
+    '<div class="avatar" style="--h:' + hueFor(peer.id) + '"><span>' + esc(initials(peer.name)) + '</span></div>' +
+    '<div class="tile-badge">Connecting</div>' +
+    '<div class="tile-name"><svg class="muted-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 3.5l17 17"/><path d="M15 9.5V5.5a3 3 0 0 0-5.7-1.3"/><path d="M9 9v2.5a3 3 0 0 0 4.3 2.7"/><path d="M5.5 11.5a6.5 6.5 0 0 0 9.9 5.6"/><path d="M12 18v3.5"/></svg>' +
+    esc(peer.name) + ' <span class="tile-meter" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' + '</div>';
+  peer.el = el;
+  $('tiles').appendChild(el);
+  renderTiles();
+}
+
+function addSelfTile() {
+  const el = document.createElement('article');
+  el.className = 'tile';
+  el.dataset.self = 'true';
+  el.dataset.state = 'connected';
+  el.style.setProperty('--h', hueFor(S.selfId || S.name));
+  el.innerHTML =
+    '<div class="avatar" style="--h:' + hueFor(S.selfId || S.name) + '"><span>' + esc(initials(S.name)) + '</span></div>' +
+    '<div class="tile-name"><svg class="muted-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 3.5l17 17"/><path d="M15 9.5V5.5a3 3 0 0 0-5.7-1.3"/><path d="M9 9v2.5a3 3 0 0 0 4.3 2.7"/><path d="M5.5 11.5a6.5 6.5 0 0 0 9.9 5.6"/><path d="M12 18v3.5"/></svg>' +
+    esc(S.name) + ' <span style="color:var(--muted-2);font-weight:400">· you</span> <span class="tile-meter" aria-hidden="true"><i></i><i></i><i></i><i></i></span></div>';
+  el.id = 'self-tile';
+  $('tiles').insertBefore(el, $('tiles').firstChild);
+}
+
+function renderTiles() {
+  const count = S.peers.size + 1;
+  $('tiles').dataset.count = String(Math.min(count, 4));
+  $('stage-hint').hidden = S.peers.size > 0;
+  $('people-count').textContent = count + (count === 1 ? ' person' : ' people');
+  const list = [...$('tiles').children];
+  // keep self first, peers after
+  list.sort((a, b) => (a.dataset.self === 'true' ? -1 : b.dataset.self === 'true' ? 1 : 0));
+  list.forEach((el) => $('tiles').appendChild(el));
+}
+
+function updateTile(peer) {
+  if (!peer.el) return;
+  peer.el.dataset.state = peer.state === 'connected' || peer.state === 'completed' ? 'connected' : peer.state;
+  peer.el.dataset.muted = peer.muted ? 'true' : 'false';
+  if (peer.muted) peer.el.dataset.speaking = 'false';
+  const badge = peer.el.querySelector('.tile-badge');
+  if (badge) {
+    badge.textContent =
+      peer.state === 'failed' ? 'Failed' :
+      peer.state === 'disconnected' ? 'Reconnecting' :
+      peer.state === 'connected' ? 'Connected' : 'Connecting';
+  }
+}
+
+/* ---------- stats ---------- */
+
+function fmt(n, digits) {
+  if (!isFinite(n)) return '—';
+  return digits === 0 ? String(Math.round(n)) : n.toFixed(digits);
+}
+
+async function collectStats() {
+  if (!S.peers.size) { renderPeerStats(); return; }
+  const now = performance.now();
+  const rows = [];
+  let totalKbps = 0, totalLost = 0, totalRecv = 0, maxJitter = 0, maxRtt = 0, codec = '';
+
+  for (const peer of S.peers.values()) {
+    if (peer.pc.connectionState !== 'connected' && peer.pc.connectionState !== 'completed') continue;
+    let report;
+    try { report = await peer.pc.getStats(); } catch { continue; }
+
+    let inBytes = 0, inLost = 0, inRecv = 0, jitter = 0, rtt = 0, mime = '';
+    report.forEach((r) => {
+      if (r.type === 'inbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) {
+        inBytes += r.bytesReceived || 0;
+        inLost += r.packetsLost || 0;
+        inRecv += r.packetsReceived || 0;
+        jitter = Math.max(jitter, (r.jitter || 0) * 1000);
+        if (r.codecId) {
+          const c = report.get(r.codecId);
+          if (c && c.mimeType) mime = c.mimeType.split('/')[1];
+        }
+      }
+      if (r.type === 'candidate-pair' && r.state === 'succeeded' && r.currentRoundTripTime != null) {
+        rtt = Math.max(rtt, r.currentRoundTripTime * 1000);
+      }
+      if (r.type === 'remote-inbound-rtp' && r.roundTripTime != null) {
+        rtt = Math.max(rtt, r.roundTripTime * 1000);
+      }
+    });
+
+    const prev = S.lastBytes.get(peer.id);
+    const dt = prev ? (now - prev.ts) / 1000 : 0;
+    const kbps = prev && dt > 0 ? Math.max(0, ((inBytes - prev.bytes) * 8) / 1000 / dt) : 0;
+    S.lastBytes.set(peer.id, { bytes: inBytes, ts: now });
+
+    const lossPct = inRecv + inLost > 0 ? (inLost / (inRecv + inLost)) * 100 : 0;
+    rows.push({ id: peer.id, name: peer.name, kbps, rtt, jitter, loss: lossPct, codec: mime || 'opus' });
+
+    totalKbps += kbps;
+    totalLost += inLost;
+    totalRecv += inRecv;
+    maxJitter = Math.max(maxJitter, jitter);
+    maxRtt = Math.max(maxRtt, rtt);
+    if (mime) codec = mime;
+  }
+
+  const loss = totalRecv + totalLost > 0 ? (totalLost / (totalRecv + totalLost)) * 100 : 0;
+
+  $('s-bitrate').textContent = rows.length ? fmt(totalKbps, totalKbps < 10 ? 1 : 0) : '—';
+  $('s-rtt').textContent = rows.length ? fmt(maxRtt, 1) : '—';
+  $('s-jitter').textContent = rows.length ? fmt(maxJitter, 1) : '—';
+  $('s-loss').textContent = rows.length ? fmt(loss, 1) : '—';
+  $('s-codec').textContent = rows.length ? codec.charAt(0).toUpperCase() + codec.slice(1) : '—';
+  $('s-codec-note').textContent = rows.length ? '48 kHz mono' : 'audio';
+
+  renderPeerStats(rows);
+}
+
+function renderPeerStats(rows) {
+  const list = $('peer-stat-list');
+  const empty = $('peer-stats-empty');
+  const peers = S.peers.size;
+  empty.hidden = peers > 0;
+  if (!rows) {
+    list.innerHTML = '';
+    for (const peer of S.peers.values()) {
+      const li = document.createElement('li');
+      li.className = 'peer-row';
+      li.dataset.id = peer.id;
+      li.innerHTML =
+        '<span class="p-name"><span class="swatch" style="--h:' + hueFor(peer.id) + '"></span>' + esc(peer.name) + '</span>' +
+        '<span class="p-bit">—</span>' +
+        '<span class="p-detail">connecting…</span>';
+      list.appendChild(li);
+    }
+    return;
+  }
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  list.innerHTML = '';
+  for (const peer of S.peers.values()) {
+    const r = byId.get(peer.id);
+    const li = document.createElement('li');
+    li.className = 'peer-row';
+    li.innerHTML =
+      '<span class="p-name"><span class="swatch" style="--h:' + hueFor(peer.id) + '"></span>' + esc(peer.name) + '</span>' +
+      '<span class="p-bit">' + (r ? fmt(r.kbps, r.kbps < 10 ? 1 : 0) + ' kbps' : '—') + '</span>' +
+      '<span class="p-detail">' +
+        (r ? 'RTT ' + fmt(r.rtt, 1) + ' ms · jitter ' + fmt(r.jitter, 1) + ' ms · loss ' + fmt(r.loss, 1) + '% · ' + r.codec
+           : 'connecting…') +
+      '</span>';
+    list.appendChild(li);
+  }
+}
+
+/* ---------- call lifecycle ---------- */
+
+function enterCall() {
+  $('join-screen').hidden = true;
+  $('call-screen').hidden = false;
+  $('room-label').textContent = S.room;
+  $('live-dot').dataset.state = 'connecting';
+  $('tiles').innerHTML = '';
+  addSelfTile();
+  renderTiles();
+  renderPeerStats();
+
+  S.startedAt = Date.now();
+  clearInterval(S.timerId);
+  S.timerId = setInterval(() => {
+    const s = Math.floor((Date.now() - S.startedAt) / 1000);
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    $('call-timer').textContent = mm + ':' + ss;
+    const anyConnected = [...S.peers.values()].some((p) => p.pc.connectionState === 'connected');
+    $('live-dot').dataset.state = anyConnected ? 'live' : 'connecting';
+  }, 1000);
+
+  clearInterval(S.statsId);
+  S.statsId = setInterval(collectStats, 1000);
+  collectStats();
+  requestAnimationFrame(meterLoop);
+}
+
+function teardown(backToJoin) {
+  clearInterval(S.timerId);
+  clearInterval(S.statsId);
+  S.timerId = S.statsId = null;
+  for (const peer of S.peers.values()) {
+    try { peer.pc.close(); } catch {}
+    if (peer.audioEl) peer.audioEl.remove();
+  }
+  S.peers.clear();
+  S.lastBytes.clear();
+  if (S.localStream) {
+    S.localStream.getTracks().forEach((t) => t.stop());
+    S.localStream = null;
+  }
+  if (S.ws) {
+    try { S.ws.close(); } catch {}
+    S.ws = null;
+  }
+  S.selfAnalyser = null;
+  S.selfId = null;
+  if (backToJoin) {
+    $('call-screen').hidden = true;
+    $('join-screen').hidden = false;
+    $('stats-panel').hidden = true;
+    S.statsOpen = false;
+    document.body.classList.remove('stats-open');
+    $('stats-toggle').setAttribute('aria-pressed', 'false');
+    $('stats-btn').setAttribute('aria-pressed', 'false');
+    $('tiles').innerHTML = '';
+    $('call-timer').textContent = '00:00';
+    $('mic-label').textContent = 'Mute';
+    $('mic-btn').setAttribute('aria-pressed', 'false');
+    S.muted = false;
+    $('mic-btn').querySelector('.i-mic').hidden = false;
+    $('mic-btn').querySelector('.i-mic-off').hidden = true;
+    const btn = $('join-btn');
+    btn.disabled = false;
+    btn.querySelector('span').textContent = 'Join the room';
+  }
+}
+
+function leave() {
+  S.leaving = true;
+  send({ type: 'bye' });
+  teardown(true);
+  S.leaving = false;
+}
+
+$('leave-btn').addEventListener('click', leave);
+
+$('mic-btn').addEventListener('click', () => {
+  S.muted = !S.muted;
+  if (S.localStream) S.localStream.getAudioTracks().forEach((t) => { t.enabled = !S.muted; });
+  send({ type: 'state', muted: S.muted });
+  const btn = $('mic-btn');
+  btn.setAttribute('aria-pressed', S.muted ? 'true' : 'false');
+  btn.querySelector('.i-mic').hidden = S.muted;
+  btn.querySelector('.i-mic-off').hidden = !S.muted;
+  $('mic-label').textContent = S.muted ? 'Unmute' : 'Mute';
+  const selfTile = $('self-tile');
+  if (selfTile) {
+    selfTile.dataset.muted = S.muted ? 'true' : 'false';
+    if (S.muted) selfTile.dataset.speaking = 'false';
+  }
+});
+
+function toggleStats(force) {
+  S.statsOpen = typeof force === 'boolean' ? force : !S.statsOpen;
+  $('stats-panel').hidden = !S.statsOpen;
+  $('stats-toggle').setAttribute('aria-pressed', S.statsOpen ? 'true' : 'false');
+  $('stats-btn').setAttribute('aria-pressed', S.statsOpen ? 'true' : 'false');
+  document.body.classList.toggle('stats-open', S.statsOpen);
+}
+$('stats-toggle').addEventListener('click', () => toggleStats());
+$('stats-btn').addEventListener('click', () => toggleStats());
+$('stats-close').addEventListener('click', () => toggleStats(false));
+
+$('copy-room').addEventListener('click', async () => {
+  const btn = $('copy-room');
+  try {
+    await navigator.clipboard.writeText(S.room);
+    btn.textContent = 'Copied';
+  } catch {
+    btn.textContent = S.room;
+  }
+  setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
+});
+
+function showToast(msg) {
+  if (!msg) return;
+  showError(msg);
+}
+
+window.addEventListener('beforeunload', () => {
+  send({ type: 'bye' });
+});
+
+/* prefill the code from ?room= links */
+const params = new URLSearchParams(location.search);
+if (params.get('room')) $('room-input').value = fmtRoom(params.get('room'));

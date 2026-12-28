@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07060c">
+<title>ATLAS — voice rooms</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<div class="glow glow-a" aria-hidden="true"></div>
+<div class="glow glow-b" aria-hidden="true"></div>
+
+<!-- ============ JOIN ============ -->
+<section id="join-screen" class="screen join-screen">
+  <div class="join-inner">
+
+    <div class="brand">
+      <div class="mark" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <h1>ATLAS</h1>
+      <p class="tagline">Voice rooms in your browser. One code, two to four people, no account.</p>
+      <ul class="points">
+        <li><b>Peer to peer</b><span>Audio goes straight between browsers over WebRTC, never through a server.</span></li>
+        <li><b>Room code only</b><span>Type a code, share it, you are in. Nothing to install.</span></li>
+        <li><b>Measured live</b><span>Bitrate, round trip, jitter and packet loss while you talk.</span></li>
+      </ul>
+    </div>
+
+    <div class="join-card">
+      <form id="join-form" autocomplete="off" novalidate>
+        <div class="field">
+          <label for="name-input">Your name</label>
+          <input id="name-input" type="text" maxlength="24" placeholder="Mohammed" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="room-input">Room code</label>
+          <div class="code-row">
+            <input id="room-input" type="text" maxlength="10" placeholder="ATLAS-K7Q" spellcheck="false" autocapitalize="characters" required>
+            <button type="button" id="random-room" class="ghost-btn">New</button>
+          </div>
+        </div>
+        <button id="join-btn" class="primary-btn" type="submit">
+          <span>Join the room</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13"/><path d="m13 6 6 6-6 6"/></svg>
+        </button>
+        <p id="join-error" class="join-error" hidden></p>
+      </form>
+      <p class="mic-note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 1 0-7 0v5A3.5 3.5 0 0 0 12 15Z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>
+        Your browser will ask for the microphone. Up to 4 people per room.
+      </p>
+    </div>
+
+  </div>
+</section>
+
+<!-- ============ CALL ============ -->
+<section id="call-screen" class="screen call-screen" hidden>
+
+  <header class="topbar">
+    <div class="room-pill">
+      <span class="live-dot" id="live-dot"></span>
+      <span id="room-label">ROOM</span>
+      <button id="copy-room" class="copy-btn" type="button">Copy</button>
+    </div>
+    <div class="call-meta">
+      <span id="call-timer">00:00</span>
+      <span class="meta-sep"></span>
+      <span id="people-count">1 person</span>
+    </div>
+    <button id="stats-toggle" class="stats-toggle" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 19V9"/><path d="M9.5 19V5"/><path d="M15 19v-6"/><path d="M20.5 19v-9"/></svg>
+      <span>Stats</span>
+    </button>
+  </header>
+
+  <main class="stage">
+    <div id="tiles" class="tiles" data-count="1"></div>
+    <p id="stage-hint" class="stage-hint">You are the only one here. Share the code and the others join in one click.</p>
+  </main>
+
+  <div class="controls">
+    <button id="mic-btn" class="ctrl" type="button" aria-label="Mute microphone">
+      <svg class="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3.5"/></svg>
+      <svg class="i-mic-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3.5"/><path d="M3.5 3.5l17 17"/></svg>
+      <span class="ctrl-label" id="mic-label">Mute</span>
+    </button>
+    <button id="leave-btn" class="ctrl ctrl-danger" type="button" aria-label="Leave the call">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M2.6 10.4c5.4-4.9 13.4-4.9 18.8 0 .7.6.8 1.6.2 2.3l-1.9 2.2c-.5.6-1.4.7-2 .2l-2.2-1.6c-.5-.4-.7-1-.6-1.6l.2-1.3a12.6 12.6 0 0 0-6.2 0l.2 1.3c.1.6-.1 1.2-.6 1.6l-2.2 1.6c-.6.5-1.5.4-2-.2l-1.9-2.2c-.6-.7-.5-1.7.2-2.3Z"/></svg>
+      <span class="ctrl-label">Leave</span>
+    </button>
+    <button id="stats-btn" class="ctrl" type="button" aria-label="Toggle call stats">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 19V9"/><path d="M9.5 19V5"/><path d="M15 19v-6"/><path d="M20.5 19v-9"/></svg>
+      <span class="ctrl-label">Stats</span>
+    </button>
+  </div>
+</section>
+
+<!-- ============ STATS ============ -->
+<aside id="stats-panel" class="stats-panel" hidden aria-label="Call quality">
+  <div class="stats-head">
+    <div>
+      <h2>Call quality</h2>
+      <p>Measured on this device, live</p>
+    </div>
+    <button id="stats-close" class="icon-btn" type="button" aria-label="Close stats">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+
+  <div class="stat-grid">
+    <div class="stat">
+      <span>Bitrate</span>
+      <b id="s-bitrate">—</b>
+      <i>kbps incoming</i>
+    </div>
+    <div class="stat">
+      <span>Round trip</span>
+      <b id="s-rtt">—</b>
+      <i>milliseconds</i>
+    </div>
+    <div class="stat">
+      <span>Jitter</span>
+      <b id="s-jitter">—</b>
+      <i>milliseconds</i>
+    </div>
+    <div class="stat">
+      <span>Packet loss</span>
+      <b id="s-loss">—</b>
+      <i>percent</i>
+    </div>
+    <div class="stat wide">
+      <div>
+        <span>Codec</span>
+        <b id="s-codec">—</b>
+      </div>
+      <i id="s-codec-note">audio</i>
+    </div>
+  </div>
+
+  <div class="peer-stats">
+    <h3>Per person</h3>
+    <ul id="peer-stat-list" class="peer-list"></ul>
+    <p id="peer-stats-empty" class="peer-empty">Waiting for someone to join.</p>
+  </div>
+
+  <p class="stats-foot">WebRTC getStats() · refreshed every second</p>
+</aside>
+
+<script src="/app.js"></script>
+</body>
+</html>
