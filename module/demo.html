@@ -52,10 +52,12 @@
     rowMissed: 'Appel manque', rowDeclined: 'Appel refuse', rowFailed: 'Appel echoue',
   };
 
+  window.__records = [];
   const calls = AtlasCalls.create({
     endpoint: 'wss://atlas-qh9o.onrender.com/signal',
     iceServers: [],
-    me: { id: 'demo-' + name.toLowerCase(), name },
+    me: { id: params.get('uid') || ('demo-' + name.toLowerCase()), name },
+    onRecord: (r) => { window.__records.push(r); },
     theme: params.get('theme') || 'dark',
     strings: params.get('lang') === 'fr' ? FR : undefined,
   });

@@ -520,17 +520,16 @@
         case 'accepted':
           stopTone();
           el('incoming').hidden = true; el('calling').hidden = true;
-          S.call = { state: 'in-call', room: msg.room, name: S.call.name, peerId: S.call.peerId, callId: msg.callId };
+          S.call = { state: 'in-call', room: msg.room, name: S.call.name, peerId: S.call.peerId, callId: msg.callId, accepted: true };
           emit('accepted', { room: msg.room, callId: msg.callId });
           joinRoom(msg.room).catch((e) => { emit('ended', { reason: 'failed', error: String(e && e.message) }); resetCall(); });
           break;
         case 'call-ended':
-          finishCall(msg.reason || 'ended', msg.reason === 'declined' ? 'declined' : msg.reason === 'cancelled' ? 'cancelled' : msg.reason === 'no-answer' ? 'missed' : msg.reason === 'offline' ? 'missed' : 'ended');
+          endCall(msg.reason || 'hangup');
           break;
         case 'call-failed':
-          stopTone();
-          emit('ended', { reason: msg.reason || 'failed', message: msg.message });
-          resetCall();
+          emit('error', { code: msg.reason || 'failed', message: msg.message });
+          endCall(msg.reason || 'failed');
           break;
         case 'joined': onJoined(msg); break;
         case 'peer-joined':
@@ -665,6 +664,9 @@
       if (peer.audioEl) { try { peer.audioEl.pause(); peer.audioEl.srcObject = null; peer.audioEl.remove(); } catch (e) {} }
       S.peers.delete(id);
       renderTiles();
+      // The last other person left the room: the call is over on this side too,
+      // otherwise this client sits in a call nobody is in and stays "busy".
+      if (!S.peers.size && S.call.state === 'in-call') endCall('hangup');
     }
 
     function attachRemoteAudio(peer, stream) {
@@ -858,24 +860,37 @@
       el('mic-label').textContent = t(S.listenOnly ? 'speak' : 'mute');
     }
 
-    function finishCall(reason, outcome) {
+    /* The outcome is decided from what this side actually observed, not from the
+       fact that a hangup happened. A call that never reached anybody is not an
+       answered call of zero seconds: it is failed or cancelled. The five values
+       are the ones a conversation store keeps: answered, missed, declined,
+       cancelled, failed. */
+    function endCall(reason) {
+      const call = S.call;
+      const wasAccepted = !!call.accepted;
       const started = S.startedAt;
-      const duration = started ? Date.now() - started : 0;
-      const direction = S.call.direction || (S.call.state === 'incoming' ? 'incoming' : 'outgoing');
+      const duration = wasAccepted && started ? Date.now() - started : 0;
+      const direction = call.direction || (call.state === 'incoming' ? 'incoming' : 'outgoing');
+      let outcome;
+      if (reason === 'declined') outcome = 'declined';
+      else if (reason === 'cancelled') outcome = 'cancelled';
+      else if (reason === 'no-answer') outcome = 'missed';
+      else if (reason === 'offline' || reason === 'busy' || reason === 'failed') outcome = 'failed';
+      else outcome = wasAccepted ? 'answered' : 'cancelled';   // hangup or an unexplained end
       stopTone();
       const record = {
-        call_id: S.call.callId || null,
+        call_id: call.callId || null,
         direction,
         outcome,
-        duration_ms: S.call.state === 'in-call' ? duration : 0,
-        started_at: started ? new Date(started).toISOString() : new Date().toISOString(),
-        peer_id: S.call.peerId || null,
-        peer_name: S.call.name || null,
+        duration_ms: duration,
+        started_at: started && wasAccepted ? new Date(started).toISOString() : new Date().toISOString(),
+        peer_id: call.peerId || null,
+        peer_name: call.name || null,
         media: 'audio',
         relayed: false,
       };
       resetCall();
-      emit('ended', { reason, outcome, durationMs: record.duration_ms, direction });
+      emit('ended', { reason, outcome, durationMs: duration, direction });
       if (opt.onRecord) { try { opt.onRecord(record); } catch (e) { console.warn('atlas onRecord', e); } }
     }
 
@@ -895,9 +910,9 @@
       },
 
       accept(callId) { send({ type: 'accept', callId: callId || S.call.callId }); },
-      decline(callId) { stopTone(); send({ type: 'decline', callId: callId || S.call.callId }); resetCall(); },
-      cancel(callId) { stopTone(); send({ type: 'cancel', callId: callId || S.call.callId }); resetCall(); },
-      hangup() { finishCall('hangup', 'answered'); },
+      decline(callId) { send({ type: 'decline', callId: callId || S.call.callId }); endCall('declined'); },
+      cancel(callId) { send({ type: 'cancel', callId: callId || S.call.callId }); endCall('cancelled'); },
+      hangup() { endCall('hangup'); },
       setMuted(on) {
         S.muted = !!on;
         if (S.localStream) S.localStream.getAudioTracks().forEach((t) => { t.enabled = !S.muted; });
