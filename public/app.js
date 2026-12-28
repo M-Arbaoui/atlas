@@ -56,7 +56,102 @@ const S = {
   reconnecting: false,
   samples: [],             // one row per person per second, for the CSV export
   hist: new Map(),         // id -> recent counters, for the 10 s loss window
+  connId: null,            // our connection id, for presence and directed calls
+  people: [],              // who else is online
+  joinOnOpen: null,        // room to join as soon as the socket opens
+  joinWait: null,          // resolver for the current join
+  call: { state: 'idle' }, // idle | outgoing | incoming | in-call
 };
+
+/* ---------- tones: ringtone, ringback, notification ---------- */
+/* All generated with Web Audio, a few hundred bytes of code instead of an
+   audio file. Quiet on purpose, and stopped the moment the state changes. */
+const Tone = {
+  ctx: null,
+  timer: null,
+  kind: null,
+  muted: localStorage.getItem('atlas-ring-muted') === '1',
+};
+
+function toneCtx() {
+  if (!Tone.ctx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    Tone.ctx = new Ctx();
+  }
+  if (Tone.ctx.state === 'suspended') Tone.ctx.resume().catch(() => {});
+  return Tone.ctx;
+}
+
+function beep(ctx, freq, at, dur, level) {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0, at);
+  gain.gain.linearRampToValueAtTime(level, at + 0.02);
+  gain.gain.setValueAtTime(level, at + Math.max(0.05, dur - 0.05));
+  gain.gain.linearRampToValueAtTime(0, at + dur);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(at);
+  osc.stop(at + dur + 0.02);
+}
+
+function vibrate() {
+  if (navigator.vibrate) { try { navigator.vibrate([180, 120, 180]); } catch {} }
+}
+
+function startTone(kind) {
+  stopTone();
+  if (Tone.muted) { if (kind === 'ring') vibrate(); return; }
+  const ctx = toneCtx();
+  if (!ctx) return;
+  Tone.kind = kind;
+  const cycle = () => {
+    const t = ctx.currentTime;
+    if (kind === 'ring') {
+      beep(ctx, 784, t, 0.26, 0.05);
+      beep(ctx, 588, t + 0.32, 0.26, 0.05);
+      vibrate();
+    } else {
+      beep(ctx, 440, t, 0.8, 0.035);
+    }
+  };
+  cycle();
+  Tone.timer = setInterval(cycle, kind === 'ring' ? 2400 : 3000);
+}
+
+function stopTone() {
+  if (Tone.timer) clearInterval(Tone.timer);
+  Tone.timer = null;
+  Tone.kind = null;
+}
+
+/* The notification sound, kept for message events when this app grows a chat.
+   Short, two soft notes, never a loop. */
+function notifySound() {
+  if (Tone.muted) return;
+  const ctx = toneCtx();
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  beep(ctx, 880, t, 0.08, 0.04);
+  beep(ctx, 1320, t + 0.1, 0.08, 0.035);
+}
+window.atlasNotify = notifySound;
+
+function setRingMuted(on) {
+  Tone.muted = !!on;
+  localStorage.setItem('atlas-ring-muted', Tone.muted ? '1' : '0');
+  document.querySelectorAll('[data-ring-toggle]').forEach((b) => {
+    b.setAttribute('aria-pressed', Tone.muted ? 'true' : 'false');
+    b.textContent = Tone.muted ? 'Sound off' : 'Sound on';
+  });
+  if (Tone.muted) stopTone();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') stopTone();
+});
 
 /* ---------- helpers ---------- */
 
@@ -139,7 +234,9 @@ async function startCall(name, room) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     throw new Error('This browser cannot capture audio (needs HTTPS or localhost).');
   }
-  S.name = name;
+  // A call accepted from a prompt has no name argument: fall back to the field.
+  S.name = name || S.name || ($('name-input') ? $('name-input').value.trim() : '') || 'Guest';
+  name = S.name;
   S.room = room;
   S.leaving = false;
   S.session++;
@@ -164,7 +261,14 @@ async function startCall(name, room) {
     S.listenOnly = true;
   }
 
-  await connectSocket();
+  S.joinOnOpen = { room, name };
+  if (S.ws && S.ws.readyState === WebSocket.OPEN) {
+    const waited = new Promise((resolve, reject) => { S.joinWait = { resolve, reject }; });
+    send({ type: 'join', room, name });
+    await waited;
+    return;
+  }
+  await connectSocket(false);
 }
 
 function connectSocket(isReconnect) {
@@ -178,7 +282,8 @@ function connectSocket(isReconnect) {
     }, 8000);
 
     ws.onopen = () => {
-      send({ type: 'join', room: S.room, name: S.name });
+      send({ type: 'hello', name: S.name || ($('name-input') ? $('name-input').value.trim() : '') });
+      if (S.joinOnOpen) send({ type: 'join', room: S.joinOnOpen.room, name: S.joinOnOpen.name });
     };
 
     ws.onmessage = (ev) => {
@@ -188,7 +293,6 @@ function connectSocket(isReconnect) {
 
       if (msg.type === 'joined') {
         clearTimeout(failTimer);
-        if (gen !== S.session) return;
         S.selfId = msg.selfId;
         S.retries = 0;
         S.wsRetries = 0;
@@ -207,6 +311,7 @@ function connectSocket(isReconnect) {
         }
         if (S.muted) send({ type: 'state', muted: true });
         renderTiles();
+        if (S.joinWait) { S.joinWait.resolve(); S.joinWait = null; }
         if (!settled) { settled = true; resolve(); }
       } else if (msg.type === 'peer-joined') {
         // We were here first, so we offer: the newcomer only answers. That keeps
@@ -224,9 +329,48 @@ function connectSocket(isReconnect) {
         onSignal(msg.from, msg.data);
       } else if (msg.type === 'peer-left') {
         dropPeer(msg.id);
+      } else if (msg.type === 'welcome') {
+        S.connId = msg.selfId;
+      } else if (msg.type === 'presence') {
+        S.people = msg.people || [];
+        renderPresence();
+      } else if (msg.type === 'incoming') {
+        if (S.call.state !== 'idle') { send({ type: 'decline', callId: msg.callId }); return; }
+        S.call = { state: 'incoming', callId: msg.callId, room: msg.room, name: (msg.from && msg.from.name) || 'Someone' };
+        showIncoming();
+        startTone('ring');
+        notifySound();
+      } else if (msg.type === 'ringing') {
+        S.call = { state: 'outgoing', callId: msg.callId, room: msg.room, name: (msg.to && msg.to.name) || 'Someone' };
+        showCalling();
+        startTone('ringback');
+      } else if (msg.type === 'accepted') {
+        const room = msg.room;
+        stopTone();
+        hideCallPrompts();
+        S.call = { state: 'in-call', room, name: S.call.name };
+        const btn = $('join-btn');
+        btn.disabled = true;
+        btn.querySelector('span').textContent = 'Connecting…';
+        startCall(S.name || ($('name-input').value.trim()), room).catch((ex) => {
+          showError(ex && ex.message ? ex.message : 'Could not start the call.');
+          resetCallUi();
+        });
+      } else if (msg.type === 'call-ended') {
+        const reason = msg.reason || '';
+        const who = S.call.name || 'They';
+        stopTone();
+        resetCallUi();
+        if (reason === 'declined') showError(who + ' declined the call.');
+        else if (reason === 'cancelled') showError('Call cancelled.');
+        else if (reason === 'no-answer') showError('No answer.');
+        else if (reason === 'offline') showError(who + ' is no longer connected.');
+      } else if (msg.type === 'call-failed') {
+        stopTone();
+        resetCallUi();
+        showError(msg.message || (msg.reason === 'busy' ? 'That person is already in a call.' : 'The call could not be placed.'));
       } else if (msg.type === 'error') {
         clearTimeout(failTimer);
-        if (gen !== S.session) return;
         if (!settled) { settled = true; reject(new Error(msg.message || 'Could not join.')); }
         else { showToast(msg.message); leave(); }
       }
@@ -234,6 +378,7 @@ function connectSocket(isReconnect) {
 
     ws.onclose = () => {
       clearTimeout(failTimer);
+      stopTone();
       if (S.ws !== ws) return;                  // superseded by the socket that replaced it
       if (gen !== S.session) return;            // a socket from a call he already left
       if (!settled) { settled = true; reject(new Error('The signalling server is unreachable.')); return; }
@@ -980,10 +1125,7 @@ function teardown(backToJoin) {
     S.localStream.getTracks().forEach((t) => t.stop());
     S.localStream = null;
   }
-  if (S.ws) {
-    try { S.ws.close(); } catch {}
-    S.ws = null;
-  }
+  // The socket stays open: it carries presence, and the next call reuses it.
   S.selfAnalyser = null;
   S.selfId = null;
   if (backToJoin) {
@@ -1012,13 +1154,21 @@ function teardown(backToJoin) {
 function leave() {
   S.leaving = true;
   S.session++;                       // nothing from this call may come back
+  const name = S.name || ($('name-input') ? $('name-input').value.trim() : '');
   S.room = null;
-  S.name = null;
+  S.name = name;                     // kept: we stay online for presence
+  S.joinOnOpen = null;
   if (S.reconnectTimer) { clearTimeout(S.reconnectTimer); S.reconnectTimer = null; }
   S.wsRetries = 0;
-  send({ type: 'bye' });
+  // The socket stays open: leaving a room is not leaving the app. The server
+  // drops us from the room and puts us back in the presence list.
+  send({ type: 'leave' });
+  send({ type: 'hello', name: name || '' });
+  send({ type: 'presence' });
   teardown(true);
   setReconnecting(false);
+  stopTone();
+  S.call = { state: 'idle' };
   S.leaving = false;
 }
 
@@ -1144,6 +1294,128 @@ function showToast(msg) {
 window.addEventListener('beforeunload', () => {
   send({ type: 'bye' });
 });
+
+/* ---------- presence and directed calls ---------- */
+
+function renderPresence() {
+  const box = $('presence');
+  const list = $('presence-list');
+  if (!box || !list) return;
+  const people = S.people || [];
+  box.hidden = people.length === 0;
+  list.innerHTML = '';
+  for (const person of people) {
+    const li = document.createElement('li');
+    li.className = 'person';
+    const dot = document.createElement('span');
+    dot.className = 'person-dot';
+    dot.dataset.busy = person.busy ? 'true' : 'false';
+    const name = document.createElement('span');
+    name.className = 'person-name';
+    name.textContent = person.name;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'call-btn';
+    btn.textContent = person.busy ? 'In a call' : 'Call';
+    btn.disabled = !!person.busy || S.call.state !== 'idle';
+    btn.addEventListener('click', () => placeCall(person));
+    li.append(dot, name, btn);
+    list.appendChild(li);
+  }
+}
+
+function placeCall(person) {
+  if (!person || !S.ws || S.ws.readyState !== WebSocket.OPEN) {
+    showError('Not connected yet. Give it a second and try again.');
+    return;
+  }
+  S.name = $('name-input').value.trim() || S.name || 'Guest';
+  send({ type: 'hello', name: S.name });
+  send({ type: 'call', to: person.id });
+}
+
+function showIncoming() {
+  const box = $('incoming');
+  $('incoming-name').textContent = S.call.name;
+  box.hidden = false;
+  setRingMuted(Tone.muted);
+  document.body.classList.add('prompt-open');
+}
+
+function showCalling() {
+  const box = $('calling');
+  $('calling-name').textContent = S.call.name;
+  box.hidden = false;
+  document.body.classList.add('prompt-open');
+}
+
+function hideCallPrompts() {
+  $('incoming').hidden = true;
+  $('calling').hidden = true;
+  document.body.classList.remove('prompt-open');
+}
+
+function resetCallUi() {
+  stopTone();
+  S.call = { state: 'idle' };
+  hideCallPrompts();
+  const btn = $('join-btn');
+  btn.disabled = false;
+  btn.querySelector('span').textContent = 'Join the room';
+  renderPresence();
+}
+
+$('incoming-accept').addEventListener('click', () => {
+  const call = S.call;
+  if (call.state !== 'incoming') return;
+  stopTone();
+  hideCallPrompts();
+  send({ type: 'accept', callId: call.callId });
+});
+
+$('incoming-decline').addEventListener('click', () => {
+  const call = S.call;
+  if (call.state !== 'incoming') return;
+  stopTone();
+  send({ type: 'decline', callId: call.callId });
+  resetCallUi();
+  showError('Call declined.');
+});
+
+$('calling-cancel').addEventListener('click', () => {
+  const call = S.call;
+  if (call.state !== 'outgoing') return;
+  stopTone();
+  send({ type: 'cancel', callId: call.callId });
+  resetCallUi();
+});
+
+document.querySelectorAll('[data-ring-toggle]').forEach((b) => {
+  b.addEventListener('click', () => setRingMuted(!Tone.muted));
+});
+setRingMuted(Tone.muted);
+
+/* Browsers only let audio start after a gesture. Until then the incoming call
+   is visual and vibrates; the first tap starts the tone. */
+function resumeTones() {
+  const ctx = toneCtx();
+  if (!ctx) return;
+  if (S.call.state === 'incoming' && !Tone.timer) startTone('ring');
+  if (S.call.state === 'outgoing' && !Tone.timer) startTone('ringback');
+}
+document.addEventListener('pointerdown', resumeTones, { passive: true });
+document.addEventListener('keydown', resumeTones);
+
+/* Remember the name, and tell the server who we are so presence works before
+   anyone joins a room. */
+const storedName = () => localStorage.getItem('atlas-name') || '';
+if ($('name-input') && !$('name-input').value) $('name-input').value = storedName();
+$('name-input').addEventListener('change', () => {
+  const name = $('name-input').value.trim();
+  localStorage.setItem('atlas-name', name);
+  if (S.ws && S.ws.readyState === WebSocket.OPEN) send({ type: 'hello', name });
+});
+connectSocket(false).catch(() => { /* presence is best effort; joining retries */ });
 
 /* prefill the code from ?room= links */
 const params = new URLSearchParams(location.search);

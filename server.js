@@ -1,4 +1,5 @@
-// ATLAS signalling server: static files + a tiny WebSocket relay for SDP/ICE.
+// ATLAS signalling server: static files + a tiny WebSocket relay for SDP/ICE,
+// plus presence and one-to-one call invitations.
 // Media never passes through here; only the handshake does.
 const http = require('http');
 const fs = require('fs');
@@ -14,6 +15,8 @@ const WS_MAX_PAYLOAD = 64 * 1024;
 // Joins per IP inside the window. One person joins once per call.
 const JOIN_LIMIT = 20;
 const JOIN_WINDOW_MS = 60 * 1000;
+// How long a directed call rings before it is called off.
+const RING_TIMEOUT_MS = Number(process.env.RING_TIMEOUT_MS || 30000);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -107,16 +110,57 @@ wss.on('error', () => {});
 
 /** room -> Map(peerId -> { id, name, muted, ws }) */
 const rooms = new Map();
+/** connectionId -> { id, name, ws, room, busy } — presence lives here */
+const conns = new Map();
+/** callId -> { id, from, to, room, timer } */
+const calls = new Map();
 let counter = 0;
 const newId = () => 'p' + (++counter).toString(36) + Math.random().toString(36).slice(2, 6);
+const newCallId = () => 'c' + (++counter).toString(36) + Math.random().toString(36).slice(2, 6);
 
 function sendTo(ws, msg) {
   if (ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+function sendConn(id, msg) {
+  const c = conns.get(id);
+  if (c) sendTo(c.ws, msg);
 }
 function broadcast(room, msg, exceptId) {
   const r = rooms.get(room);
   if (!r) return;
   for (const p of r.values()) if (p.id !== exceptId) sendTo(p.ws, msg);
+}
+
+/* Everyone who is connected and not already in a call, by name. */
+function presenceList(forId) {
+  const people = [];
+  for (const c of conns.values()) {
+    if (c.id === forId) continue;
+    if (!c.name) continue;
+    // Someone in a room is in a call; someone ringing is not free either.
+    people.push({ id: c.id, name: c.name, busy: !!(c.busy || c.room) });
+  }
+  people.sort((a, b) => a.name.localeCompare(b.name));
+  return people;
+}
+function broadcastPresence() {
+  for (const c of conns.values()) sendTo(c.ws, { type: 'presence', people: presenceList(c.id) });
+}
+
+function clearCall(callId, reason) {
+  const call = calls.get(callId);
+  if (!call) return;
+  clearTimeout(call.timer);
+  calls.delete(callId);
+  for (const id of [call.from, call.to]) {
+    const c = conns.get(id);
+    if (c) c.busy = false;
+  }
+  if (reason) {
+    sendConn(call.from, { type: 'call-ended', callId, reason });
+    sendConn(call.to, { type: 'call-ended', callId, reason });
+  }
+  broadcastPresence();
 }
 
 wss.on('connection', (ws, req) => {
@@ -127,16 +171,34 @@ wss.on('connection', (ws, req) => {
   ws.on('pong', () => { ws.isAlive = true; });
   ws.peer = null;
 
+  const connId = newId();
+  const conn = { id: connId, name: '', ws, room: null, busy: false };
+  conns.set(connId, conn);
+  sendTo(ws, { type: 'welcome', selfId: connId });
+  sendTo(ws, { type: 'presence', people: presenceList(connId) });
+
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
+
+    if (msg.type === 'presence') {
+      sendTo(ws, { type: 'presence', people: presenceList(connId) });
+      return;
+    }
+
+    if (msg.type === 'hello') {
+      conn.name = String(msg.name || '').trim().slice(0, 24);
+      broadcastPresence();
+      return;
+    }
+
     if (msg.type === 'join') {
       if (ws.peer) return sendTo(ws, { type: 'error', code: 'already-joined', message: 'Already in a room on this connection.' });
       if (!joinAllowed(clientIp(req))) {
         return sendTo(ws, { type: 'error', code: 'rate-limited', message: 'Too many joins from this network. Wait a minute and try again.' });
       }
       const room = String(msg.room || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 16);
-      const name = String(msg.name || '').trim().slice(0, 24) || 'Guest';
+      const name = String(msg.name || '').trim().slice(0, 24) || conn.name || 'Guest';
       if (!room) return sendTo(ws, { type: 'error', code: 'bad-room', message: 'Room code missing.' });
       let r = rooms.get(room);
       if (!r) { r = new Map(); rooms.set(room, r); }
@@ -146,10 +208,82 @@ wss.on('connection', (ws, req) => {
       const existing = [...r.values()].map((p) => ({ id: p.id, name: p.name, muted: p.muted }));
       r.set(id, peer);
       ws.peer = { id, room };
+      conn.room = room;
+      conn.name = name;
       sendTo(ws, { type: 'joined', selfId: id, room, peers: existing });
       broadcast(room, { type: 'peer-joined', id, name }, id);
+      broadcastPresence();
       return;
     }
+
+    if (msg.type === 'call') {
+      const target = conns.get(String(msg.to || ''));
+      if (!target || target.ws.readyState !== 1) {
+        return sendTo(ws, { type: 'call-failed', reason: 'offline', message: 'That person is no longer connected.' });
+      }
+      if (target.id === conn.id) return sendTo(ws, { type: 'call-failed', reason: 'self' });
+      if (target.busy) return sendTo(ws, { type: 'call-failed', reason: 'busy', message: 'That person is already in a call.' });
+      if (conn.busy) return sendTo(ws, { type: 'call-failed', reason: 'busy', message: 'You are already in a call.' });
+      const room = String(msg.room || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 16) || 'ATLAS-' + newId().slice(1, 7).toUpperCase();
+      const callId = newCallId();
+      conn.busy = true;
+      target.busy = true;
+      const call = { id: callId, from: conn.id, to: target.id, room, timer: null };
+      call.timer = setTimeout(() => {
+        if (!calls.has(callId)) return;
+        sendConn(conn.id, { type: 'call-ended', callId, reason: 'no-answer' });
+        sendConn(target.id, { type: 'call-ended', callId, reason: 'no-answer' });
+        clearCall(callId, null);
+      }, RING_TIMEOUT_MS);
+      calls.set(callId, call);
+      sendTo(target.ws, { type: 'incoming', callId, room, from: { id: conn.id, name: conn.name || 'Someone' } });
+      sendTo(ws, { type: 'ringing', callId, room, to: { id: target.id, name: target.name } });
+      broadcastPresence();
+      return;
+    }
+
+    if (msg.type === 'accept') {
+      const call = calls.get(String(msg.callId || ''));
+      if (!call || call.to !== conn.id) return;
+      clearTimeout(call.timer);
+      calls.delete(call.id);
+      sendConn(call.from, { type: 'accepted', callId: call.id, room: call.room });
+      sendTo(ws, { type: 'accepted', callId: call.id, room: call.room });
+      return;
+    }
+
+    if (msg.type === 'decline') {
+      const call = calls.get(String(msg.callId || ''));
+      if (!call || call.to !== conn.id) return;
+      sendConn(call.from, { type: 'call-ended', callId: call.id, reason: 'declined' });
+      clearCall(call.id, null);
+      return;
+    }
+
+    if (msg.type === 'cancel') {
+      const call = calls.get(String(msg.callId || ''));
+      if (!call || call.from !== conn.id) return;
+      sendConn(call.to, { type: 'call-ended', callId: call.id, reason: 'cancelled' });
+      clearCall(call.id, null);
+      return;
+    }
+
+    if (msg.type === 'leave') {
+      const p = ws.peer;
+      if (!p) return;
+      const room = rooms.get(p.room);
+      if (room) {
+        room.delete(p.id);
+        broadcast(p.room, { type: 'peer-left', id: p.id });
+        if (room.size === 0) rooms.delete(p.room);
+      }
+      ws.peer = null;
+      conn.room = null;
+      conn.busy = false;
+      broadcastPresence();
+      return;
+    }
+
     const p = ws.peer;
     if (!p) return;
     const room = rooms.get(p.room);
@@ -168,13 +302,24 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', () => {
+    conns.delete(connId);
     const p = ws.peer;
-    if (!p) return;
-    const room = rooms.get(p.room);
-    if (!room) return;
-    room.delete(p.id);
-    broadcast(p.room, { type: 'peer-left', id: p.id });
-    if (room.size === 0) rooms.delete(p.room);
+    if (p) {
+      const room = rooms.get(p.room);
+      if (room) {
+        room.delete(p.id);
+        broadcast(p.room, { type: 'peer-left', id: p.id });
+        if (room.size === 0) rooms.delete(p.room);
+      }
+    }
+    // A ringing call dies with the connection, and the other side is told.
+    for (const call of [...calls.values()]) {
+      if (call.from !== connId && call.to !== connId) continue;
+      const other = call.from === connId ? call.to : call.from;
+      sendConn(other, { type: 'call-ended', callId: call.id, reason: 'offline' });
+      clearCall(call.id, null);
+    }
+    broadcastPresence();
   });
 });
 

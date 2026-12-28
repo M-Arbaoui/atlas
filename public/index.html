@@ -51,6 +51,12 @@
         </button>
         <p id="join-error" class="join-error" hidden></p>
       </form>
+      <div id="presence" class="presence" hidden>
+        <h3>Online now</h3>
+        <ul id="presence-list" class="presence-list"></ul>
+        <p class="presence-note">Call someone directly, or share the code below with anyone who is not here.</p>
+      </div>
+
       <p class="mic-note">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 1 0-7 0v5A3.5 3.5 0 0 0 12 15Z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>
         Your browser will ask for the microphone. Up to 8 people per room.
@@ -108,6 +114,32 @@
     </button>
   </div>
 </section>
+
+<!-- ============ CALL PROMPTS ============ -->
+<div id="calling" class="call-prompt" hidden role="dialog" aria-live="polite">
+  <div class="prompt-card">
+    <p class="prompt-kicker">Calling</p>
+    <h2 id="calling-name">Someone</h2>
+    <p class="prompt-note">Ringing. They have 30 seconds to answer.</p>
+    <div class="prompt-actions">
+      <button id="calling-cancel" class="prompt-btn danger" type="button">Cancel</button>
+      <button class="prompt-btn" type="button" data-ring-toggle aria-pressed="false">Sound on</button>
+    </div>
+  </div>
+</div>
+
+<div id="incoming" class="call-prompt" hidden role="dialog" aria-live="assertive">
+  <div class="prompt-card">
+    <p class="prompt-kicker">Incoming call</p>
+    <h2 id="incoming-name">Someone</h2>
+    <p class="prompt-note">Answer to join their call.</p>
+    <div class="prompt-actions">
+      <button id="incoming-accept" class="prompt-btn accept" type="button">Accept</button>
+      <button id="incoming-decline" class="prompt-btn danger" type="button">Decline</button>
+      <button class="prompt-btn" type="button" data-ring-toggle aria-pressed="false">Sound on</button>
+    </div>
+  </div>
+</div>
 
 <!-- ============ INVITE ============ -->
 <div id="invite-panel" class="invite-panel" role="dialog" aria-modal="true" aria-labelledby="invite-title" hidden>
