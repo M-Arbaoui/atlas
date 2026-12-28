@@ -169,6 +169,75 @@
   .atlas-call-row[data-outcome="missed"], .atlas-call-row[data-outcome="declined"] { color: var(--atlas-bad); }
   `;
 
+  /* Every user-visible string. A host merges its own set over these:
+     AtlasCalls.create({ strings: { accept: 'Accepter', ... } }).
+     A value may be a string, or a function for the few strings that need
+     values inside them (counts, durations). */
+  const STRINGS = {
+    incomingKicker: 'Incoming call',
+    incomingNote: 'Answer to join the call.',
+    accept: 'Accept',
+    decline: 'Decline',
+    callingKicker: 'Calling',
+    ringingNote: 'Ringing.',
+    cancel: 'Cancel',
+    soundOn: 'Sound on',
+    soundOff: 'Sound off',
+    callLabel: 'Call',
+    people: (n) => (n === 1 ? '1 person' : n + ' people'),
+    stats: 'Stats',
+    reconnecting: 'Connection lost. Reconnecting, the call is still here.',
+    mute: 'Mute',
+    unmute: 'Unmute',
+    speak: 'Speak',
+    leave: 'Leave',
+    qualityTitle: 'Call quality',
+    qualitySub: 'Measured on this device, live',
+    qualityMeasuring: 'Measuring',
+    qualityGood: 'Good',
+    qualityMedium: 'Medium',
+    qualityPoor: 'Poor',
+    bitrate: 'Bitrate',
+    bitrateNote: 'kbps incoming',
+    sending: 'Sending',
+    sendingNote: 'kbps outgoing',
+    roundTrip: 'Round trip',
+    roundTripNote: 'milliseconds',
+    jitter: 'Jitter',
+    jitterNote: 'milliseconds',
+    loss: 'Loss',
+    lossNote: 'last 10 s',
+    path: 'Path',
+    pathNote: 'direct or relayed',
+    pathDirect: 'Direct',
+    pathRelayed: 'Relayed',
+    codec: 'Codec',
+    codecNote: '48 kHz mono',
+    exportCsv: 'Export CSV',
+    close: 'Close',
+    csvEmpty: 'Nothing measured yet.',
+    csvExported: (n) => n + ' rows exported',
+    tileYou: 'you',
+    tileListening: 'listening',
+    tileMuted: 'muted',
+    tileConnected: 'connected',
+    tileConnecting: 'connecting',
+    tileNoConnection: 'no connection',
+    rowIncoming: 'Incoming',
+    rowOutgoing: 'Outgoing',
+    rowCall: (dir) => dir + ' call',
+    rowAnswered: (dir, duration) => dir + ' call, ' + duration,
+    rowMissed: 'Missed call',
+    rowDeclined: 'Declined call',
+    rowFailed: 'Call failed',
+    errNoEndpoint: 'AtlasCalls: endpoint is required',
+    errNoMe: 'AtlasCalls: me.id is required',
+    errNoContact: 'AtlasCalls: contact.id is required',
+    errCallInProgress: 'AtlasCalls: a call is already in progress',
+    errNoAnswer: 'Signalling server did not answer',
+    errJoinTimeout: 'Join timed out',
+  };
+
   const DEFAULTS = {
     ringTimeoutMs: 30000,
     statsIntervalMs: 1000,
@@ -195,8 +264,14 @@
 
   function createAtlasCalls(options) {
     const opt = Object.assign({}, DEFAULTS, options || {});
-    if (!opt.endpoint) throw new Error('AtlasCalls: endpoint is required');
-    if (!opt.me || !opt.me.id) throw new Error('AtlasCalls: me.id is required');
+    const T = Object.assign({}, STRINGS, opt.strings || {});
+    const t = (key, ...args) => {
+      const v = T[key];
+      if (typeof v === 'function') return String(v(...args));
+      return v == null ? key : String(v);
+    };
+    if (!opt.endpoint) throw new Error(t('errNoEndpoint'));
+    if (!opt.me || !opt.me.id) throw new Error(t('errNoMe'));
     injectStyles();
 
     const listeners = new Map();
@@ -208,24 +283,24 @@
     root.innerHTML = `
       <div class="atlas-overlay" data-el="incoming" hidden>
         <div class="atlas-card">
-          <p class="atlas-kicker">Incoming call</p>
+          <p class="atlas-kicker" data-el="incoming-kicker"></p>
           <h2 data-el="incoming-name"></h2>
-          <p class="atlas-note">Answer to join the call.</p>
+          <p class="atlas-note" data-el="incoming-note"></p>
           <div class="atlas-actions">
-            <button class="atlas-btn accept" data-act="accept" type="button">Accept</button>
-            <button class="atlas-btn danger" data-act="decline" type="button">Decline</button>
-            <button class="atlas-btn" data-act="ring-mute" type="button" aria-pressed="false">Sound on</button>
+            <button class="atlas-btn accept" data-act="accept" type="button" data-el="accept"></button>
+            <button class="atlas-btn danger" data-act="decline" type="button" data-el="decline"></button>
+            <button class="atlas-btn" data-act="ring-mute" type="button" aria-pressed="false"></button>
           </div>
         </div>
       </div>
       <div class="atlas-overlay" data-el="calling" hidden>
         <div class="atlas-card">
-          <p class="atlas-kicker">Calling</p>
+          <p class="atlas-kicker" data-el="calling-kicker"></p>
           <h2 data-el="calling-name"></h2>
-          <p class="atlas-note">Ringing.</p>
+          <p class="atlas-note" data-el="ringing-note"></p>
           <div class="atlas-actions">
-            <button class="atlas-btn danger" data-act="cancel" type="button">Cancel</button>
-            <button class="atlas-btn" data-act="ring-mute" type="button" aria-pressed="false">Sound on</button>
+            <button class="atlas-btn danger" data-act="cancel" type="button" data-el="cancel"></button>
+            <button class="atlas-btn" data-act="ring-mute" type="button" aria-pressed="false"></button>
           </div>
         </div>
       </div>
@@ -233,39 +308,63 @@
         <header class="atlas-topbar">
           <div class="atlas-pill"><span class="atlas-dot" data-el="dot"></span><span data-el="peer-label">Call</span></div>
           <div class="atlas-meta"><span data-el="timer">00:00</span> · <span data-el="people">1 person</span></div>
-          <button class="atlas-btn" data-act="stats" type="button">Stats</button>
+          <button class="atlas-btn" data-act="stats" type="button" data-el="stats-btn"></button>
         </header>
-        <div class="atlas-banner" data-el="banner" hidden>Connection lost. Reconnecting, the call is still here.</div>
+        <div class="atlas-banner" data-el="banner" hidden></div>
         <div class="atlas-tiles" data-el="tiles"></div>
         <div class="atlas-controls">
-          <button class="atlas-ctrl" data-act="mic" type="button" aria-pressed="false"><span data-el="mic-label">Mute</span></button>
-          <button class="atlas-ctrl leave" data-act="hangup" type="button">Leave</button>
+          <button class="atlas-ctrl" data-act="mic" type="button" aria-pressed="false"><span data-el="mic-label"></span></button>
+          <button class="atlas-ctrl leave" data-act="hangup" type="button" data-el="leave"></button>
         </div>
       </section>
       <aside class="atlas-stats" data-el="stats" hidden>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
           <div>
-            <h3>Call quality</h3>
-            <p class="atlas-sub">Measured on this device, live</p>
+            <h3 data-el="quality-title"></h3>
+            <p class="atlas-sub" data-el="quality-sub"></p>
           </div>
-          <span class="atlas-quality" data-el="quality" data-q="unknown"><span class="atlas-qdot"></span><span data-el="quality-label">Measuring</span></span>
+          <span class="atlas-quality" data-el="quality" data-q="unknown"><span class="atlas-qdot"></span><span data-el="quality-label"></span></span>
         </div>
         <div class="atlas-grid">
-          <div class="atlas-stat"><span>Bitrate</span><b data-el="s-in">—</b><i>kbps incoming</i></div>
-          <div class="atlas-stat"><span>Sending</span><b data-el="s-out">—</b><i>kbps outgoing</i></div>
-          <div class="atlas-stat"><span>Round trip</span><b data-el="s-rtt">—</b><i>milliseconds</i></div>
-          <div class="atlas-stat"><span>Jitter</span><b data-el="s-jitter">—</b><i>milliseconds</i></div>
-          <div class="atlas-stat"><span>Loss</span><b data-el="s-loss">—</b><i>last 10 s</i></div>
-          <div class="atlas-stat"><span>Path</span><b data-el="s-path">—</b><i data-el="s-path-note">direct or relayed</i></div>
-          <div class="atlas-stat"><span>Codec</span><b data-el="s-codec">—</b><i>48 kHz mono</i></div>
+          <div class="atlas-stat"><span data-el="l-bitrate"></span><b data-el="s-in">—</b><i data-el="n-bitrate"></i></div>
+          <div class="atlas-stat"><span data-el="l-sending"></span><b data-el="s-out">—</b><i data-el="n-sending"></i></div>
+          <div class="atlas-stat"><span data-el="l-rtt"></span><b data-el="s-rtt">—</b><i data-el="n-rtt"></i></div>
+          <div class="atlas-stat"><span data-el="l-jitter"></span><b data-el="s-jitter">—</b><i data-el="n-jitter"></i></div>
+          <div class="atlas-stat"><span data-el="l-loss"></span><b data-el="s-loss">—</b><i data-el="n-loss"></i></div>
+          <div class="atlas-stat"><span data-el="l-path"></span><b data-el="s-path">—</b><i data-el="s-path-note"></i></div>
+          <div class="atlas-stat"><span data-el="l-codec"></span><b data-el="s-codec">—</b><i data-el="n-codec"></i></div>
         </div>
-        <button class="atlas-btn" data-act="csv" type="button">Export CSV</button><span class="atlas-csv-note" data-el="csv-note"></span>
-        <button class="atlas-btn" data-act="stats-close" type="button" style="margin-left:8px">Close</button>
+        <button class="atlas-btn" data-act="csv" type="button" data-el="csv-btn"></button><span class="atlas-csv-note" data-el="csv-note"></span>
+        <button class="atlas-btn" data-act="stats-close" type="button" data-el="close-btn" style="margin-left:8px"></button>
       </aside>`;
     document.body.appendChild(root);
 
     const el = (name) => root.querySelector('[data-el="' + name + '"]');
     const act = (name) => root.querySelector('[data-act="' + name + '"]');
+
+    /* Every static label comes from the strings option, so a host can hand the
+       module a complete set in its own language. */
+    function applyStrings() {
+      const map = {
+        'incoming-kicker': 'incomingKicker', 'incoming-note': 'incomingNote',
+        accept: 'accept', decline: 'decline', 'calling-kicker': 'callingKicker',
+        'ringing-note': 'ringingNote', cancel: 'cancel', 'stats-btn': 'stats',
+        leave: 'leave', 'quality-title': 'qualityTitle', 'quality-sub': 'qualitySub',
+        'l-bitrate': 'bitrate', 'n-bitrate': 'bitrateNote', 'l-sending': 'sending', 'n-sending': 'sendingNote',
+        'l-rtt': 'roundTrip', 'n-rtt': 'roundTripNote', 'l-jitter': 'jitter', 'n-jitter': 'jitterNote',
+        'l-loss': 'loss', 'n-loss': 'lossNote', 'l-path': 'path', 'n-path': 'pathNote',
+        'l-codec': 'codec', 'n-codec': 'codecNote', 'csv-btn': 'exportCsv', 'close-btn': 'close',
+      };
+      for (const [name, key] of Object.entries(map)) {
+        const node = el(name);
+        if (node) node.textContent = t(key);
+      }
+      el('banner').textContent = t('reconnecting');
+      el('mic-label').textContent = t(S.listenOnly ? 'speak' : S.muted ? 'unmute' : 'mute');
+      root.querySelectorAll('[data-act="ring-mute"]').forEach((b) => {
+        b.textContent = Tone.muted ? t('soundOff') : t('soundOn');
+      });
+    }
 
     const S = {
       ws: null,
@@ -333,7 +432,7 @@
       Tone.muted = !!on;
       root.querySelectorAll('[data-act="ring-mute"]').forEach((b) => {
         b.setAttribute('aria-pressed', Tone.muted ? 'true' : 'false');
-        b.textContent = Tone.muted ? 'Sound off' : 'Sound on';
+        b.textContent = Tone.muted ? t('soundOff') : t('soundOn');
       });
       if (Tone.muted) stopTone();
     }
@@ -349,7 +448,8 @@
         const gen = S.session;
         const ws = new WebSocket(opt.endpoint);
         S.ws = ws;
-        const timer = setTimeout(() => { if (ws.readyState !== 1) { try { ws.close(); } catch (e) {} reject(new Error('Signalling server did not answer')); } }, 8000);
+        // A free signalling host can take ~15 s to wake: wait, do not kill it.
+        const timer = setTimeout(() => { if (ws.readyState !== 1) reject(new Error(t('errNoAnswer'))); }, 25000);
         ws.onopen = () => {
           clearTimeout(timer);
           send({ type: 'hello', name: opt.me.name, userId: opt.me.id });
@@ -452,7 +552,7 @@
       return new Promise((resolve, reject) => {
         S.pendingJoin = { resolve, reject };
         send({ type: 'join', room, name: opt.me.name });
-        setTimeout(() => { if (S.pendingJoin) { S.pendingJoin = null; reject(new Error('Join timed out')); } }, 10000);
+        setTimeout(() => { if (S.pendingJoin) { S.pendingJoin = null; reject(new Error(t('errJoinTimeout'))); } }, 10000);
       });
     }
 
@@ -463,7 +563,7 @@
       S.reconnecting = false;
       el('banner').hidden = true;
       el('dot').dataset.state = 'live';
-      el('peer-label').textContent = 'Call';
+      el('peer-label').textContent = t('callLabel');
       el('screen').hidden = false;
       el('tiles').innerHTML = '';
       addSelfTile();
@@ -578,15 +678,15 @@
       tile.dataset.self = 'true';
       tile.dataset.state = 'connected';
       tile.innerHTML = '<div class="atlas-avatar">' + esc(initials(opt.me.name)) + '</div>' +
-        '<div class="atlas-tile-name">' + esc(opt.me.name) + (S.listenOnly ? ' · listening' : '') + '</div>' +
-        '<div class="atlas-tile-state">you</div>';
+        '<div class="atlas-tile-name">' + esc(opt.me.name) + (S.listenOnly ? ' · ' + esc(t('tileListening')) : '') + '</div>' +
+        '<div class="atlas-tile-state">' + esc(t('tileYou')) + '</div>';
       el('tiles').appendChild(tile);
     }
 
     function renderTiles() {
       const tiles = el('tiles');
       const count = S.peers.size + 1;
-      el('people').textContent = count + (count === 1 ? ' person' : ' people');
+      el('people').textContent = t('people', count);
       for (const peer of S.peers.values()) {
         let tile = tiles.querySelector('[data-peer="' + peer.id + '"]');
         if (!tile) {
@@ -599,7 +699,7 @@
         }
         tile.dataset.state = peer.state;
         tile.querySelector('.atlas-tile-state').textContent =
-          peer.state === 'connected' ? (peer.muted ? 'muted' : 'connected') : peer.state === 'failed' ? 'no connection' : 'connecting';
+          peer.state === 'connected' ? (peer.muted ? t('tileMuted') : t('tileConnected')) : peer.state === 'failed' ? t('tileNoConnection') : t('tileConnecting');
       }
       applyBitrateCap(count);
     }
@@ -691,16 +791,16 @@
       el('s-rtt').textContent = rtt ? fmt(rtt, 1) : '—';
       el('s-jitter').textContent = jitter ? fmt(jitter, 1) : '—';
       el('s-loss').textContent = (winLost + winRecv) ? fmt(loss, 1) : '—';
-      el('s-path').textContent = path ? (path === 'relay' ? 'Relayed' : 'Direct') : '—';
-      el('s-path-note').textContent = proto || 'direct or relayed';
+      el('s-path').textContent = path ? (path === 'relay' ? t('pathRelayed') : t('pathDirect')) : '—';
+      el('s-path-note').textContent = proto || t('pathNote');
       el('s-codec').textContent = codec ? codec.charAt(0).toUpperCase() + codec.slice(1) : '—';
       const q = qualityOf(loss, rtt, jitter);
       el('quality').dataset.q = q;
-      el('quality-label').textContent = q === 'good' ? 'Good' : q === 'medium' ? 'Medium' : 'Poor';
+      el('quality-label').textContent = q === 'good' ? t('qualityGood') : q === 'medium' ? t('qualityMedium') : t('qualityPoor');
     }
 
     function exportCsv() {
-      if (!S.samples.length) { el('csv-note').textContent = 'Nothing measured yet.'; return; }
+      if (!S.samples.length) { el('csv-note').textContent = t('csvEmpty'); return; }
       const head = ['time_iso', 'elapsed_s', 'peer', 'in_kbps', 'out_kbps', 'rtt_ms', 'jitter_ms', 'loss_pct_10s', 'path', 'transport', 'codec'];
       const t0 = S.samples[0].t;
       const lines = [head.join(',')];
@@ -714,7 +814,7 @@
       a.download = 'atlas-call-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.csv';
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
-      el('csv-note').textContent = S.samples.length + ' rows exported';
+      el('csv-note').textContent = t('csvExported', S.samples.length);
     }
 
     /* ---------------- call lifecycle ---------------- */
@@ -744,7 +844,7 @@
       if (S.localStream) { S.localStream.getTracks().forEach((t) => t.stop()); S.localStream = null; }
       S.muted = false;
       act('mic').setAttribute('aria-pressed', 'false');
-      el('mic-label').textContent = S.listenOnly ? 'Speak' : 'Mute';
+      el('mic-label').textContent = t(S.listenOnly ? 'speak' : 'mute');
     }
 
     function finishCall(reason, outcome) {
@@ -776,8 +876,8 @@
       connect() { return ensureSocket(); },
 
       async call(contact) {
-        if (!contact || !contact.id) throw new Error('AtlasCalls: contact.id is required');
-        if (S.call.state !== 'idle') throw new Error('AtlasCalls: a call is already in progress');
+        if (!contact || !contact.id) throw new Error(t('errNoContact'));
+        if (S.call.state !== 'idle') throw new Error(t('errCallInProgress'));
         await ensureSocket();
         S.call = { state: 'outgoing', name: contact.name || 'Someone', peerId: contact.id };
         send({ type: 'call', to: contact.id });
@@ -792,7 +892,7 @@
         if (S.localStream) S.localStream.getAudioTracks().forEach((t) => { t.enabled = !S.muted; });
         send({ type: 'state', muted: S.muted });
         act('mic').setAttribute('aria-pressed', S.muted ? 'true' : 'false');
-        el('mic-label').textContent = S.listenOnly ? 'Speak' : (S.muted ? 'Unmute' : 'Mute');
+        el('mic-label').textContent = t(S.listenOnly ? 'speak' : S.muted ? 'unmute' : 'mute');
         renderTiles();
       },
       setRingMuted,
@@ -823,7 +923,7 @@
           for (const peer of S.peers.values()) S.localStream.getTracks().forEach((t) => peer.pc.addTrack(t, S.localStream));
           S.listenOnly = false;
           api.setMuted(false);
-          el('mic-label').textContent = 'Mute';
+          el('mic-label').textContent = t('mute');
         } catch (e) { /* still blocked */ }
         return;
       }
@@ -835,16 +935,20 @@
     root.querySelectorAll('[data-act="ring-mute"]').forEach((b) => b.addEventListener('click', () => setRingMuted(!Tone.muted)));
     setRingMuted(false);
 
+    applyStrings();   // after state and tones exist, so every label starts correct
     ensureSocket().catch(() => {});
     return api;
   }
 
   /* The call-record row, so the host's conversation list can render a call. */
-  function callRow(record) {
-    const dir = record.direction === 'incoming' ? 'Incoming' : 'Outgoing';
+  function callRow(record, strings) {
+    const TT = Object.assign({}, STRINGS, strings || {});
+    const tt = (key, ...args) => { const v = TT[key]; return typeof v === 'function' ? String(v(...args)) : String(v == null ? key : v); };
+    const dir = record.direction === 'incoming' ? tt('rowIncoming') : tt('rowOutgoing');
+    const duration = Math.floor((record.duration_ms || 0) / 60000) + ':' + String(Math.floor(((record.duration_ms || 0) % 60000) / 1000)).padStart(2, '0');
     const outcome = record.outcome === 'answered'
-      ? (record.duration_ms ? dir + ' call, ' + Math.floor(record.duration_ms / 60000) + ':' + String(Math.floor((record.duration_ms % 60000) / 1000)).padStart(2, '0') : dir + ' call')
-      : record.outcome === 'missed' ? 'Missed call' : record.outcome === 'declined' ? 'Declined call' : 'Call failed';
+      ? (record.duration_ms ? tt('rowAnswered', dir, duration) : tt('rowCall', dir))
+      : record.outcome === 'missed' ? tt('rowMissed') : record.outcome === 'declined' ? tt('rowDeclined') : tt('rowFailed');
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'atlas-calls';

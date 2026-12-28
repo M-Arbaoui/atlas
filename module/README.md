@@ -52,6 +52,20 @@ Events: `presence` (list of `{ id, name, busy }`), `incoming` (`{ callId, from }
 `AtlasCalls.callRow(record)` returns a ready-made row element for a conversation list,
 using the same theme tokens.
 
+## Strings
+
+Every label the module draws comes from a `strings` option, merged over the English
+defaults, so a host can hand it a complete set in its own language:
+
+```js
+AtlasCalls.create({ ..., strings: { accept: 'Accepter', decline: 'Refuser', mute: 'Couper' } });
+AtlasCalls.callRow(record, { rowMissed: 'Appel manque' });
+```
+
+Most values are plain strings. A few need a number or a duration inside them and are
+functions: `people(n)`, `csvExported(n)`, `rowCall(dir)`, `rowAnswered(dir, duration)`.
+The full key list is in the source, at the top of `atlas-calls.js`, in `STRINGS`.
+
 ## Theming
 
 Every colour lives in one block at the top of the injected stylesheet, under

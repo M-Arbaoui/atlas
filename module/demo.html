@@ -30,11 +30,34 @@
   const listEl = document.getElementById('people');
   let people = [];
 
+  // A host that wants another language passes a complete set of strings.
+  const FR = {
+    incomingKicker: 'Appel entrant', incomingNote: 'Accepte pour rejoindre.',
+    accept: 'Accepter', decline: 'Refuser', callingKicker: 'Appel en cours',
+    ringingNote: 'Ca sonne.', cancel: 'Annuler', soundOn: 'Son actif', soundOff: 'Son coupe',
+    callLabel: 'Appel', people: (n) => (n === 1 ? '1 personne' : n + ' personnes'),
+    stats: 'Mesures', reconnecting: 'Connexion perdue. Reconnexion en cours.',
+    mute: 'Couper', unmute: 'Reactiver', speak: 'Parler', leave: 'Quitter',
+    qualityTitle: 'Qualite de l appel', qualitySub: 'Mesure sur cet appareil, en direct',
+    qualityMeasuring: 'Mesure', qualityGood: 'Bonne', qualityMedium: 'Moyenne', qualityPoor: 'Mauvaise',
+    bitrate: 'Debit', bitrateNote: 'kbit/s entrant', sending: 'Envoi', sendingNote: 'kbit/s sortant',
+    roundTrip: 'Aller-retour', roundTripNote: 'millisecondes', jitter: 'Gigue', jitterNote: 'millisecondes',
+    loss: 'Perte', lossNote: '10 dernieres s', path: 'Chemin', pathNote: 'direct ou relaye',
+    pathDirect: 'Direct', pathRelayed: 'Relaye', codec: 'Codec', codecNote: '48 kHz mono',
+    exportCsv: 'Exporter CSV', close: 'Fermer', csvEmpty: 'Aucune mesure.',
+    csvExported: (n) => n + ' lignes exportees', tileYou: 'vous', tileListening: 'ecoute',
+    tileMuted: 'coupe', tileConnected: 'connecte', tileConnecting: 'connexion',
+    tileNoConnection: 'pas de connexion', rowIncoming: 'Entrant', rowOutgoing: 'Sortant',
+    rowCall: (d) => 'Appel ' + d.toLowerCase(), rowAnswered: (d, dur) => 'Appel ' + d.toLowerCase() + ', ' + dur,
+    rowMissed: 'Appel manque', rowDeclined: 'Appel refuse', rowFailed: 'Appel echoue',
+  };
+
   const calls = AtlasCalls.create({
     endpoint: 'wss://atlas-qh9o.onrender.com/signal',
     iceServers: [],
     me: { id: 'demo-' + name.toLowerCase(), name },
     theme: params.get('theme') || 'dark',
+    strings: params.get('lang') === 'fr' ? FR : undefined,
   });
   window.calls = calls;
 
