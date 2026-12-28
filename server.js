@@ -88,11 +88,37 @@ setInterval(() => {
   for (const [ip, row] of joins) if (now - row.start > JOIN_WINDOW_MS * 2) joins.delete(ip);
 }, JOIN_WINDOW_MS).unref();
 
+/* The ICE config is the one thing a browser on another origin has to read: the
+   app is served from its own host and fetches this. The WebSocket needs no CORS,
+   and neither do the static files, so only this route answers it. */
+const CORS_ORIGINS = (process.env.CORS_ORIGINS || 'https://atlas-tawny-zeta-61.vercel.app')
+  .split(',').map((o) => o.trim()).filter(Boolean);
+
+function corsHeaders(req) {
+  const origin = req.headers.origin;
+  const headers = {
+    'access-control-allow-methods': 'GET, OPTIONS',
+    'access-control-allow-headers': req.headers['access-control-request-headers'] || 'content-type',
+    'access-control-max-age': '600',
+    vary: 'Origin',
+  };
+  if (origin && CORS_ORIGINS.includes(origin)) headers['access-control-allow-origin'] = origin;
+  else headers['access-control-allow-origin'] = '*';   // public config, no credentials involved
+  return headers;
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   let p = decodeURIComponent(url.pathname);
   if (p === '/ice.json') {
-    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, corsHeaders(req));
+      return res.end();
+    }
+    res.writeHead(200, Object.assign({
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    }, corsHeaders(req)));
     return res.end(JSON.stringify({ iceServers: iceServers() }));
   }
   if (p === '/') p = '/index.html';
