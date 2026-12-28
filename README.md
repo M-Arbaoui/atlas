@@ -1,12 +1,12 @@
 # ATLAS — voice rooms in the browser
 
-Room-code voice calls for 2 to 4 people, built on WebRTC. One codebase, no framework,
+Room-code voice calls for 2 to 8 people, built on WebRTC. One codebase, no framework,
 no build step: `public/` is plain HTML/CSS/JS, `server.js` is a small Node service that
 serves those files and relays the signalling messages.
 
 ## What it does
 
-- Join with a name and a room code (4 people max per room).
+- Join with a name and a room code (8 people max per room).
 - Mesh call: every participant sends one audio stream to each of the others.
 - Mute / unmute, leave, live call timer, per-person speaking indicator.
 - Live quality panel measured from `RTCPeerConnection.getStats()`: bitrate, round-trip
@@ -88,7 +88,8 @@ sequenceDiagram
 ## Limits
 
 - Mesh means each phone sends one stream per other participant: 4 people = 3 upstream
-  streams each. Fine for voice, wrong for video or for more than 4 people (that needs
+  streams each, 8 people = 7. Fine for voice, wrong for video or for more than a few
+  people (that needs
   an SFU such as Jitsi or mediasoup).
 - TURN: a relay is needed on symmetric NAT / 4G CGNAT. The public relay this build
   points at is a volunteer service with shared credentials and no guarantee, so a call
