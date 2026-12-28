@@ -3,7 +3,13 @@
 /* ATLAS — WebRTC mesh voice rooms, no framework, no build step. */
 
 const $ = (id) => document.getElementById(id);
-const MAX_PEOPLE = 4;
+const MAX_PEOPLE = 8;
+// Past four people the mesh stops being free: each browser carries one stream
+// per other person. The audio is still voice, so the bitrate drops to keep the
+// upstream sane, and the room says so quietly.
+const COMFORTABLE_PEOPLE = 4;
+const BITRATE_NORMAL = 32000;
+const BITRATE_LARGE = 16000;
 // Replaced at load time by /ice.json, which adds TURN when the host is
 // configured with TURN_URLS / TURN_USERNAME / TURN_CREDENTIAL.
 let ICE_SERVERS = [
@@ -188,11 +194,13 @@ function connectSocket(isReconnect) {
         if (back) resetPeersForRejoin();
         setReconnecting(false);
         enterCall(back);
-        // The newcomer offers to everyone already in the room: no glare.
+        // Each connection negotiates on its own through negotiationneeded, so a
+        // newcomer and an old member can offer at the same time safely.
         for (const p of msg.peers) {
-          const peer = createPeer(p.id, p.name);
+          const peer = S.peers.get(p.id) || createPeer(p.id, p.name);
           peer.muted = !!p.muted;
-          offerTo(peer);
+          peer.allowOffer = true;
+          sendOffer(peer);
         }
         if (S.muted) send({ type: 'state', muted: true });
         renderTiles();
@@ -279,13 +287,46 @@ window.addEventListener('online', () => {
 /* ---------- peers ---------- */
 
 function createPeer(id, name) {
+  // An offer can arrive before the room list does; that peer is already ours.
+  const existing = S.peers.get(id);
+  if (existing) return existing;
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle' });
-  const peer = { id, name: name || 'Guest', pc, muted: false, state: 'connecting', analyser: null, level: 0, el: null };
+  const peer = {
+    id,
+    name: name || 'Guest',
+    pc,
+    muted: false,
+    state: 'connecting',
+    analyser: null,
+    level: 0,
+    el: null,
+    // Perfect negotiation: both sides compare the same two ids, so exactly one
+    // of them is polite. The polite side gives way when two offers collide.
+    polite: S.selfId ? S.selfId > id : true,
+    makingOffer: false,
+    ignoreOffer: false,
+    // Only the side that joins second offers first; the other waits for that
+    // offer, which keeps the first handshake deterministic. Perfect negotiation
+    // still resolves the collisions that happen later (ICE restart, mic on).
+    allowOffer: false,
+    pendingOffer: false,
+  };
   S.peers.set(id, peer);
 
   if (S.localStream) {
     for (const track of S.localStream.getTracks()) pc.addTrack(track, S.localStream);
+  } else {
+    // Listening only: no track to send, but the offer must still carry a line
+    // to receive on, so the other side has somewhere to put its audio.
+    pc.addTransceiver('audio', { direction: 'recvonly' });
   }
+
+  // Every change (first join, a microphone switched on later, an ICE restart)
+  // is announced here instead of by hand at each call site.
+  pc.onnegotiationneeded = async () => {
+    if (!peer.allowOffer) { peer.pendingOffer = true; return; }
+    await sendOffer(peer);
+  };
 
   pc.onicecandidate = (e) => {
     if (e.candidate) send({ type: 'signal', to: id, data: { candidate: e.candidate } });
@@ -305,18 +346,44 @@ function createPeer(id, name) {
   pc.onconnectionstatechange = sync;
   pc.oniceconnectionstatechange = sync;
 
+  peer.createdAt = Date.now();
   addTile(peer);
   return peer;
 }
 
-async function offerTo(peer) {
+/* A connection that never received an offer (a lost message, or a collision
+   that left both sides waiting) gets one more chance, then an ICE restart. */
+async function nudgePeers() {
+  const now = Date.now();
+  for (const peer of S.peers.values()) {
+    if (!peer.pc || peer.pc.connectionState === 'connected' || peer.pc.connectionState === 'closed') continue;
+    const age = now - (peer.createdAt || now);
+    if (age < 6000) continue;
+    if (!peer.pc.remoteDescription && peer.pc.signalingState === 'stable' && !peer.makingOffer) {
+      peer.allowOffer = true;
+      await sendOffer(peer);
+    } else if (peer.pc.remoteDescription && (peer.pc.connectionState === 'new' || peer.pc.connectionState === 'connecting')) {
+      // Stuck mid-handshake: a fresh ICE generation is cheap and usually fixes it.
+      if (now - (peer.lastNudge || 0) > 9000) {
+        peer.lastNudge = now;
+        try { peer.pc.restartIce(); } catch (e) {}
+      }
+    }
+  }
+}
+setInterval(() => { if (!S.leaving && S.peers.size) nudgePeers(); }, 5000);
+
+async function sendOffer(peer) {
+  if (peer.makingOffer || !peer.pc || peer.pc.signalingState !== 'stable') return;
   try {
-    peer.initiator = true;
-    const offer = await peer.pc.createOffer({ offerToReceiveAudio: true });
-    await peer.pc.setLocalDescription(offer);
+    peer.makingOffer = true;
+    peer.pendingOffer = false;
+    await peer.pc.setLocalDescription();
     send({ type: 'signal', to: peer.id, data: { sdp: peer.pc.localDescription, name: S.name } });
   } catch (e) {
-    console.warn('offer failed', e);
+    console.warn('negotiation', e);
+  } finally {
+    peer.makingOffer = false;
   }
 }
 
@@ -339,19 +406,27 @@ async function restartIce(peer) {
   peer.restarting = true;
   peer.state = 'restarting';
   updateTile(peer);
-  try { peer.pc.restartIce(); } catch (e) {}
   try {
-    if (peer.pc.signalingState === 'stable') {
-      const offer = await peer.pc.createOffer({ iceRestart: true });
-      await peer.pc.setLocalDescription(offer);
+    // restartIce() raises negotiationneeded, which sends the offer through the
+    // same path as everything else.
+    peer.pc.restartIce();
+    if (peer.pc.signalingState === 'stable' && !peer.makingOffer) {
+      peer.makingOffer = true;
+      await peer.pc.setLocalDescription();
       send({ type: 'signal', to: peer.id, data: { sdp: peer.pc.localDescription, name: S.name } });
     }
   } catch (e) {
     console.warn('ice restart', e);
+  } finally {
+    peer.makingOffer = false;
   }
   setTimeout(() => { peer.restarting = false; }, 6000);
 }
 
+/* Perfect negotiation, as in the WebRTC spec's example: the impolite peer wins
+   a collision, the polite peer rolls its own offer back and takes the incoming
+   one. Without it, two offers crossing in flight lost one of them silently and
+   the call sat there connecting forever. */
 async function onSignal(from, data) {
   let peer = S.peers.get(from);
   if (!peer) {
@@ -361,11 +436,25 @@ async function onSignal(from, data) {
   }
   try {
     if (data.sdp) {
-      await peer.pc.setRemoteDescription(data.sdp);
-      if (data.sdp.type === 'offer') {
-        const answer = await peer.pc.createAnswer();
-        await peer.pc.setLocalDescription(answer);
+      const desc = data.sdp;
+      const offerCollision = desc.type === 'offer' && (peer.makingOffer || peer.pc.signalingState !== 'stable');
+      peer.ignoreOffer = !peer.polite && offerCollision;
+      if (peer.ignoreOffer) return;   // our own offer stands; theirs is dropped on purpose
+      if (offerCollision) {
+        await Promise.all([
+          peer.pc.setLocalDescription({ type: 'rollback' }),
+          peer.pc.setRemoteDescription(desc),
+        ]);
+      } else {
+        await peer.pc.setRemoteDescription(desc);
+      }
+      if (desc.type === 'offer') {
+        await peer.pc.setLocalDescription();
         send({ type: 'signal', to: from, data: { sdp: peer.pc.localDescription } });
+        peer.allowOffer = true;
+        peer.pendingOffer = false;
+      } else {
+        peer.allowOffer = true;
       }
       await flushCandidates(peer);
     } else if (data.candidate) {
@@ -580,10 +669,32 @@ function renderTiles() {
     $('stage-hint').hidden = false;
   }
   $('people-count').textContent = count + (count === 1 ? ' person' : ' people');
+  applyRoomSize(count);
   const list = [...$('tiles').children];
   // keep self first, peers after
   list.sort((a, b) => (a.dataset.self === 'true' ? -1 : b.dataset.self === 'true' ? 1 : 0));
   list.forEach((el) => $('tiles').appendChild(el));
+}
+
+/* Above four people: a quiet note, and a lower Opus ceiling on every outgoing
+   stream, so a large room does not saturate someone's upstream. */
+function applyRoomSize(count) {
+  const n = count || (S.peers.size + 1);
+  const note = $('mesh-note');
+  if (note) note.hidden = n <= COMFORTABLE_PEOPLE;
+  const cap = n > COMFORTABLE_PEOPLE ? BITRATE_LARGE : BITRATE_NORMAL;
+  for (const peer of S.peers.values()) {
+    for (const sender of peer.pc.getSenders()) {
+      if (!sender.track || sender.track.kind !== 'audio') continue;
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+        if (params.encodings[0].maxBitrate === cap) continue;
+        params.encodings[0].maxBitrate = cap;
+        sender.setParameters(params).catch(() => {});
+      } catch (e) { /* a sender that cannot be tuned keeps the browser default */ }
+    }
+  }
 }
 
 function updateTile(peer) {
@@ -827,11 +938,7 @@ async function enableMic() {
     for (const peer of S.peers.values()) {
       try {
         for (const track of stream.getTracks()) peer.pc.addTrack(track, stream);
-        if (peer.pc.signalingState === 'stable') {
-          const offer = await peer.pc.createOffer();
-          await peer.pc.setLocalDescription(offer);
-          send({ type: 'signal', to: peer.id, data: { sdp: peer.pc.localDescription, name: S.name } });
-        }
+        // Adding the track raises negotiationneeded on that connection.
       } catch (e) { console.warn('enable mic', e); }
     }
     updateMicUi();

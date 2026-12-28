@@ -295,6 +295,17 @@ body {
 .live-dot[data-state="reconnecting"] { background: var(--warn); box-shadow: 0 0 10px rgba(242, 179, 92, .9); animation: netPulse 1.6s ease-in-out infinite; }
 
 /* A dropped network keeps the call on screen: one quiet strip says so. */
+.mesh-note {
+  margin: 10px auto 0;
+  max-width: 520px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  opacity: .85;
+}
+.mesh-note[hidden] { display: none; }
+
 .net-banner {
   display: flex;
   align-items: center;

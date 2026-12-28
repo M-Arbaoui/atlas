@@ -8,7 +8,7 @@ const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 8080;
 const ROOT = path.join(__dirname, 'public');
-const MAX_PEOPLE = 4;
+const MAX_PEOPLE = 8;
 // Bigger frames than this are a mistake or an attack: SDP is a few KB.
 const WS_MAX_PAYLOAD = 64 * 1024;
 // Joins per IP inside the window. One person joins once per call.
@@ -140,7 +140,7 @@ wss.on('connection', (ws, req) => {
       if (!room) return sendTo(ws, { type: 'error', code: 'bad-room', message: 'Room code missing.' });
       let r = rooms.get(room);
       if (!r) { r = new Map(); rooms.set(room, r); }
-      if (r.size >= MAX_PEOPLE) return sendTo(ws, { type: 'error', code: 'room-full', message: 'This room is full (4 people max).' });
+      if (r.size >= MAX_PEOPLE) return sendTo(ws, { type: 'error', code: 'room-full', message: 'This room is full (8 people max).' });
       const id = newId();
       const peer = { id, name, muted: false, ws };
       const existing = [...r.values()].map((p) => ({ id: p.id, name: p.name, muted: p.muted }));
