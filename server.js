@@ -3,11 +3,17 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 8080;
 const ROOT = path.join(__dirname, 'public');
 const MAX_PEOPLE = 4;
+// Bigger frames than this are a mistake or an attack: SDP is a few KB.
+const WS_MAX_PAYLOAD = 64 * 1024;
+// Joins per IP inside the window. One person joins once per call.
+const JOIN_LIMIT = 20;
+const JOIN_WINDOW_MS = 60 * 1000;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -22,20 +28,62 @@ const MIME = {
 
 // TURN is optional and configured with env vars, so adding a relay later is a
 // setting on the host, not a code change.
+//
+// With TURN_SECRET set, credentials are minted per request and expire: the
+// coturn REST API convention, username "<expiry>:<label>" and the credential is
+// base64(HMAC-SHA1(secret, username)). A relay that only publishes one static
+// login (TURN_USERNAME / TURN_CREDENTIAL) cannot do expiring credentials; those
+// values are then served as they are, which is what that relay expects.
+const TURN_TTL = Number(process.env.TURN_TTL || 3600);
+
+function turnConfig() {
+  const urls = (process.env.TURN_URLS || '').split(',').map((u) => u.trim()).filter(Boolean);
+  if (!urls.length) return null;
+  const secret = process.env.TURN_SECRET || '';
+  if (secret) {
+    const expiry = Math.floor(Date.now() / 1000) + TURN_TTL;
+    const username = expiry + ':atlas';
+    const credential = crypto.createHmac('sha1', secret).update(username).digest('base64');
+    return { urls, username, credential, expiresAt: expiry };
+  }
+  return { urls, username: process.env.TURN_USERNAME || '', credential: process.env.TURN_CREDENTIAL || '' };
+}
+
 function iceServers() {
   const servers = [{
     urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'],
   }];
-  const urls = (process.env.TURN_URLS || '').split(',').map((u) => u.trim()).filter(Boolean);
-  if (urls.length) {
-    servers.push({
-      urls,
-      username: process.env.TURN_USERNAME || '',
-      credential: process.env.TURN_CREDENTIAL || '',
-    });
+  const turn = turnConfig();
+  if (turn) {
+    servers.push({ urls: turn.urls, username: turn.username, credential: turn.credential });
   }
   return servers;
 }
+
+/* Per-IP join rate limit: in memory, per instance. Enough to stop one client
+   from opening rooms in a loop; a real deployment behind a proxy reads
+   X-Forwarded-For. */
+const joins = new Map();
+function clientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.length) return fwd.split(',')[0].trim();
+  return (req.socket && req.socket.remoteAddress) || 'unknown';
+}
+function joinAllowed(ip) {
+  const now = Date.now();
+  const row = joins.get(ip);
+  if (!row || now - row.start > JOIN_WINDOW_MS) {
+    joins.set(ip, { start: now, count: 1 });
+    return true;
+  }
+  if (row.count >= JOIN_LIMIT) return false;
+  row.count++;
+  return true;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, row] of joins) if (now - row.start > JOIN_WINDOW_MS * 2) joins.delete(ip);
+}, JOIN_WINDOW_MS).unref();
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -54,7 +102,8 @@ const server = http.createServer((req, res) => {
   });
 });
 
-const wss = new WebSocketServer({ server, path: '/signal' });
+const wss = new WebSocketServer({ server, path: '/signal', maxPayload: WS_MAX_PAYLOAD });
+wss.on('error', () => {});
 
 /** room -> Map(peerId -> { id, name, muted, ws }) */
 const rooms = new Map();
@@ -70,7 +119,10 @@ function broadcast(room, msg, exceptId) {
   for (const p of r.values()) if (p.id !== exceptId) sendTo(p.ws, msg);
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  // A bad frame, an oversized payload or a half-open socket must cost that one
+  // connection, never the process.
+  ws.on('error', () => { try { ws.terminate(); } catch {} });
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.peer = null;
@@ -79,7 +131,11 @@ wss.on('connection', (ws) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
     if (msg.type === 'join') {
-      const room = String(msg.room || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 10);
+      if (ws.peer) return sendTo(ws, { type: 'error', code: 'already-joined', message: 'Already in a room on this connection.' });
+      if (!joinAllowed(clientIp(req))) {
+        return sendTo(ws, { type: 'error', code: 'rate-limited', message: 'Too many joins from this network. Wait a minute and try again.' });
+      }
+      const room = String(msg.room || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 16);
       const name = String(msg.name || '').trim().slice(0, 24) || 'Guest';
       if (!room) return sendTo(ws, { type: 'error', code: 'bad-room', message: 'Room code missing.' });
       let r = rooms.get(room);

@@ -68,13 +68,18 @@ function initials(name) {
 }
 
 function fmtRoom(raw) {
-  return String(raw || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 10);
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 16);
 }
 
+// Six random characters from a 32-symbol alphabet: 32^6 = about one in a
+// billion, and still short enough to read out loud.
 function randomCode() {
   const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(6);
+  if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < 6; i++) bytes[i] = Math.floor(Math.random() * 256);
   let tail = '';
-  for (let i = 0; i < 3; i++) tail += abc[Math.floor(Math.random() * abc.length)];
+  for (let i = 0; i < 6; i++) tail += abc[bytes[i] % abc.length];
   return 'ATLAS-' + tail;
 }
 
